@@ -448,6 +448,190 @@ BEGIN
     coalesce(v_err, 'missing')
   );
 
+  INSERT INTO public.suppliers (id, business_id, name) VALUES
+    ('abababab-abab-abab-abab-abababababab', '55555555-5555-5555-5555-555555555555', 'Other');
+  INSERT INTO public.products (id, business_id, name, quantity, cost, created_by) VALUES
+    ('abababab-abab-abab-abab-abababababa1', '55555555-5555-5555-5555-555555555555', 'Other tire', 9, 10, '22222222-2222-2222-2222-222222222222');
+  INSERT INTO public.employees (id, business_id, display_name, is_active, created_by) VALUES
+    ('abababab-abab-abab-abab-abababababa2', '55555555-5555-5555-5555-555555555555', 'Other', true, '22222222-2222-2222-2222-222222222222'),
+    ('abababab-abab-abab-abab-abababababa3', '44444444-4444-4444-4444-444444444444', 'Inactive', false, '11111111-1111-1111-1111-111111111111');
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', %L::uuid, %s, '10000000-0000-0000-0000-0000000000d1',
+      '88888888-8888-8888-8888-888888888888', NULL, NULL, 'cross supplier',
+      jsonb_build_array(jsonb_build_object('supplier_id', 'abababab-abab-abab-abab-abababababab', 'lines', jsonb_build_array(jsonb_build_object(
+        'line_id', %L, 'product_id', '99999999-9999-9999-9999-999999999991', 'supplier_id', 'abababab-abab-abab-abab-abababababab',
+        'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 4, 'agreed_unit_cost', 75, 'received_qty', 1
+      ))))
+    )::text$sql$, v_order, v_count, v_line)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_cross_business_supplier',
+    v_err = 'supplier not found'
+      AND (SELECT supplier_id FROM public.purchase_orders WHERE id = v_order) = '66666666-6666-6666-6666-666666666666'
+      AND (SELECT version FROM public.purchase_orders WHERE id = v_order) = v_count
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999991') = 4
+      AND (SELECT count(*) FROM public.purchase_receipts) = 0
+      AND (SELECT count(*) FROM public.inventory_actions) = 0,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', %L::uuid, %s, '10000000-0000-0000-0000-0000000000d2',
+      '88888888-8888-8888-8888-888888888888', NULL, NULL, 'cross product',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+        'line_id', %L, 'product_id', 'abababab-abab-abab-abab-abababababa1', 'supplier_id', '66666666-6666-6666-6666-666666666666',
+        'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 4, 'agreed_unit_cost', 75, 'received_qty', 1
+      ))))
+    )::text$sql$, v_order, v_count, v_line)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_cross_business_product',
+    v_err = 'product not found'
+      AND (SELECT product_id FROM public.purchase_order_lines WHERE id = v_line) = '99999999-9999-9999-9999-999999999991'
+      AND (SELECT quantity FROM public.products WHERE id = 'abababab-abab-abab-abab-abababababa1') = 9
+      AND (SELECT count(*) FROM public.inventory_actions) = 0,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', %L::uuid, %s, '10000000-0000-0000-0000-0000000000d3',
+      'abababab-abab-abab-abab-abababababa2', NULL, NULL, 'cross employee',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+        'line_id', %L, 'product_id', '99999999-9999-9999-9999-999999999991', 'supplier_id', '66666666-6666-6666-6666-666666666666',
+        'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 4, 'agreed_unit_cost', 75, 'received_qty', 1
+      ))))
+    )::text$sql$, v_order, v_count, v_line)
+  );
+  INSERT INTO public.gate_result VALUES ('revise_cross_business_employee', v_err = 'employee not found', coalesce(v_err, 'missing'));
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', %L::uuid, %s, '10000000-0000-0000-0000-0000000000d4',
+      'abababab-abab-abab-abab-abababababa3', NULL, NULL, 'inactive employee',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+        'line_id', %L, 'product_id', '99999999-9999-9999-9999-999999999991', 'supplier_id', '66666666-6666-6666-6666-666666666666',
+        'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 4, 'agreed_unit_cost', 75, 'received_qty', 1
+      ))))
+    )::text$sql$, v_order, v_count, v_line)
+  );
+  INSERT INTO public.gate_result VALUES ('revise_inactive_employee', v_err = 'employee not found', coalesce(v_err, 'missing'));
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 1,
+      '10000000-0000-0000-0000-0000000000d5', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'duplicate line',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(
+        jsonb_build_object('line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0),
+        jsonb_build_object('line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0)
+      )))
+    )::text$sql$)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_duplicate_line_within_group',
+    v_err = 'order is incomplete'
+      AND (SELECT version FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = 1
+      AND (SELECT count(*) FROM public.purchase_order_lines WHERE purchase_order_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = 3,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 1,
+      '10000000-0000-0000-0000-0000000000d6', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'duplicate across',
+      jsonb_build_array(
+        jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+          'line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0
+        ))),
+        jsonb_build_object('supplier_id', '77777777-7777-7777-7777-777777777777', 'lines', jsonb_build_array(jsonb_build_object(
+          'line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'supplier_id', '77777777-7777-7777-7777-777777777777', 'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0
+        )))
+      )
+    )::text$sql$)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_duplicate_line_across_groups',
+    v_err = 'order is incomplete' AND (SELECT count(*) FROM public.purchase_orders WHERE split_from_order_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = 0,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', %L::uuid, %s, '10000000-0000-0000-0000-0000000000d7',
+      '88888888-8888-8888-8888-888888888888', NULL, NULL, 'hide received move',
+      jsonb_build_array(
+        jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+          'product_id', '99999999-9999-9999-9999-999999999993', 'supplier_id', '66666666-6666-6666-6666-666666666666',
+          'brand', 'RoadX', 'model', 'RoadX', 'size_label', '205/65R15', 'quantity', 1, 'agreed_unit_cost', 60, 'received_qty', 0
+        ))),
+        jsonb_build_object('supplier_id', '77777777-7777-7777-7777-777777777777', 'lines', jsonb_build_array(jsonb_build_object(
+          'line_id', %L, 'product_id', '99999999-9999-9999-9999-999999999991', 'supplier_id', '77777777-7777-7777-7777-777777777777',
+          'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 4, 'agreed_unit_cost', 75, 'received_qty', 1
+        )))
+      )
+    )::text$sql$, v_order, v_count, v_line)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_received_line_hidden_in_other_group',
+    v_err = 'received line cannot move'
+      AND (SELECT version FROM public.purchase_orders WHERE id = v_order) = v_count
+      AND (SELECT purchase_order_id FROM public.purchase_order_lines WHERE id = v_line) = v_order
+      AND (SELECT received_qty FROM public.purchase_order_lines WHERE id = v_line) = 1
+      AND (SELECT ordered_qty FROM public.purchase_order_lines WHERE id = v_line) = 4
+      AND NOT EXISTS (SELECT 1 FROM public.purchase_orders WHERE last_request_key = '10000000-0000-0000-0000-0000000000d7')
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999991') = 4
+      AND (SELECT count(*) FROM public.purchase_receipts) = 0
+      AND (SELECT count(*) FROM public.inventory_actions) = 0,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 1,
+      '10000000-0000-0000-0000-0000000000d8', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'empty group',
+      jsonb_build_array(
+        jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', '[]'::jsonb),
+        jsonb_build_object('supplier_id', '77777777-7777-7777-7777-777777777777', 'lines', jsonb_build_array(jsonb_build_object(
+          'brand', 'Falken', 'model', 'Falken', 'size_label', '195/65R15', 'quantity', 1, 'agreed_unit_cost', 70, 'received_qty', 0, 'supplier_id', '77777777-7777-7777-7777-777777777777'
+        )))
+      )
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_empty_supplier_group',
+    v_err = 'order is incomplete' AND (SELECT count(*) FROM public.purchase_order_lines WHERE purchase_order_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = 3,
+    coalesce(v_err, 'missing')
+  );
+
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 1,
+      '10000000-0000-0000-0000-0000000000d9', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'line supplier',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(jsonb_build_object(
+        'line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'supplier_id', '77777777-7777-7777-7777-777777777777',
+        'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0
+      ))))
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'revise_line_supplier_mismatch',
+    v_err = 'line supplier mismatch'
+      AND (SELECT supplier_id FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = '66666666-6666-6666-6666-666666666666',
+    coalesce(v_err, 'missing')
+  );
+
   INSERT INTO public.purchase_orders (
     id, business_id, supplier_id, ordering_employee_id, order_number, status, idempotency_key, version, created_by
   ) VALUES (

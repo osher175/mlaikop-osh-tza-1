@@ -328,36 +328,77 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'order is incomplete';
   END IF;
-  FOR v_line IN
-    SELECT line_item.value
+  IF p_employee_id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM public.employees
+    WHERE id = p_employee_id AND business_id = p_business_id AND is_active
+  ) THEN
+    RAISE EXCEPTION 'employee not found';
+  END IF;
+  FOR v_group IN SELECT value FROM jsonb_array_elements(p_groups) LOOP
+    IF NULLIF(v_group->>'supplier_id', '') IS NULL OR NOT EXISTS (
+      SELECT 1 FROM public.suppliers
+      WHERE id = (v_group->>'supplier_id')::uuid AND business_id = p_business_id
+    ) THEN
+      RAISE EXCEPTION 'supplier not found';
+    END IF;
+    IF jsonb_typeof(v_group->'lines') IS DISTINCT FROM 'array' OR jsonb_array_length(v_group->'lines') = 0 THEN
+      RAISE EXCEPTION 'order is incomplete';
+    END IF;
+  END LOOP;
+  IF (
+    SELECT count(*)
     FROM jsonb_array_elements(p_groups) AS grp,
          jsonb_array_elements(grp.value->'lines') AS line_item(value)
-  LOOP
-    v_line_id := NULLIF(v_line->>'line_id', '')::uuid;
-    IF coalesce((v_line->>'quantity')::int, 0) <= 0 THEN RAISE EXCEPTION 'invalid quantity'; END IF;
-    v_cost := NULLIF(v_line->>'agreed_unit_cost', '')::numeric;
-    IF v_cost IS NOT NULL AND v_cost < 0 THEN RAISE EXCEPTION 'invalid cost'; END IF;
-    IF v_line_id IS NOT NULL THEN
-      SELECT received_qty, agreed_unit_cost INTO v_received, v_cost
-      FROM public.purchase_order_lines
-      WHERE id = v_line_id AND purchase_order_id = p_order_id
-      FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'order not found'; END IF;
-      IF v_received IS DISTINCT FROM coalesce((v_line->>'received_qty')::int, 0) THEN
-        RAISE EXCEPTION 'version conflict';
+    WHERE NULLIF(line_item.value->>'line_id', '') IS NOT NULL
+  ) IS DISTINCT FROM (
+    SELECT count(DISTINCT NULLIF(line_item.value->>'line_id', ''))
+    FROM jsonb_array_elements(p_groups) AS grp,
+         jsonb_array_elements(grp.value->'lines') AS line_item(value)
+    WHERE NULLIF(line_item.value->>'line_id', '') IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'order is incomplete';
+  END IF;
+  FOR v_group IN SELECT value FROM jsonb_array_elements(p_groups) LOOP
+    FOR v_line IN SELECT value FROM jsonb_array_elements(v_group->'lines') LOOP
+      v_line_id := NULLIF(v_line->>'line_id', '')::uuid;
+      IF coalesce((v_line->>'quantity')::int, 0) <= 0 THEN RAISE EXCEPTION 'invalid quantity'; END IF;
+      v_cost := NULLIF(v_line->>'agreed_unit_cost', '')::numeric;
+      IF v_cost IS NOT NULL AND v_cost < 0 THEN RAISE EXCEPTION 'invalid cost'; END IF;
+      IF NULLIF(v_line->>'supplier_id', '') IS NOT NULL
+         AND (v_line->>'supplier_id')::uuid IS DISTINCT FROM (v_group->>'supplier_id')::uuid THEN
+        RAISE EXCEPTION 'line supplier mismatch';
       END IF;
-      IF coalesce((v_line->>'quantity')::int, 0) < v_received THEN
-        RAISE EXCEPTION 'quantity below received';
+      v_product := NULLIF(v_line->>'product_id', '')::uuid;
+      IF v_product IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.products WHERE id = v_product AND business_id = p_business_id
+      ) THEN
+        RAISE EXCEPTION 'product not found';
       END IF;
-      IF v_received > 0 AND (v_line->>'supplier_id')::uuid IS DISTINCT FROM v_supplier THEN
+      IF v_line_id IS NOT NULL THEN
+        SELECT received_qty, agreed_unit_cost INTO v_received, v_cost
+        FROM public.purchase_order_lines
+        WHERE id = v_line_id AND purchase_order_id = p_order_id
+        FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'order not found'; END IF;
+        IF v_received IS DISTINCT FROM coalesce((v_line->>'received_qty')::int, 0) THEN
+          RAISE EXCEPTION 'version conflict';
+        END IF;
+        IF coalesce((v_line->>'quantity')::int, 0) < v_received THEN
+          RAISE EXCEPTION 'quantity below received';
+        END IF;
+        IF v_received > 0 AND (
+          (v_group->>'supplier_id')::uuid IS DISTINCT FROM v_supplier
+          OR (v_line->>'supplier_id')::uuid IS DISTINCT FROM v_supplier
+        ) THEN
+          RAISE EXCEPTION 'received line cannot move';
+        END IF;
+        IF v_received > 0 AND NULLIF(v_line->>'agreed_unit_cost', '')::numeric IS DISTINCT FROM v_cost THEN
+          RAISE EXCEPTION 'received cost is fixed';
+        END IF;
+      ELSIF coalesce((v_line->>'received_qty')::int, 0) <> 0 THEN
         RAISE EXCEPTION 'received line cannot move';
       END IF;
-      IF v_received > 0 AND NULLIF(v_line->>'agreed_unit_cost', '')::numeric IS DISTINCT FROM v_cost THEN
-        RAISE EXCEPTION 'received cost is fixed';
-      END IF;
-    ELSIF coalesce((v_line->>'received_qty')::int, 0) <> 0 THEN
-      RAISE EXCEPTION 'received line cannot move';
-    END IF;
+    END LOOP;
   END LOOP;
   v_reservation_state := public.purchase_order_reservation_state();
   IF v_reservation_state = 'incomplete' THEN
