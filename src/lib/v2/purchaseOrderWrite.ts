@@ -73,6 +73,93 @@ export async function savePurchaseOrder(request: SaveOrderRequest): Promise<{ id
   return readSave(data);
 }
 
+type OrderRpc = (name: string, args: Record<string, unknown>) => Promise<{ data: Json; error: { message: string } | null }>;
+
+const orderRpc: OrderRpc = (name, args) => (supabase as unknown as { rpc: OrderRpc }).rpc(name, args);
+
+const groupPayload = (supplierId: string, lines: Array<OrderLineInput & { receivedQty?: number; persisted?: boolean }>): Json => ({
+  supplier_id: supplierId,
+  lines: lines.map((line) => ({
+    product_id: line.productId,
+    brand: line.brand,
+    model: line.model,
+    size_label: line.sizeLabel,
+    load_index: line.loadIndex,
+    speed_rating: line.speedRating,
+    supplier_sku: line.supplierSku,
+    quantity: line.quantity,
+    agreed_unit_cost: line.unitCost,
+    barcode: line.barcode ?? null,
+    description: line.description ?? null,
+    supplier_id: line.supplierId ?? supplierId,
+    line_id: line.persisted ? line.key : null,
+    received_qty: line.receivedQty ?? 0,
+  })),
+});
+
+/** One transaction for every supplier group. A repeated key does not create a second set. */
+export async function savePurchaseOrderBatch(request: SaveOrderRequest & { groups: Array<{ supplierId: string; lines: OrderLineInput[] }> }): Promise<{ replayed: boolean }> {
+  const blocked = persistenceRefusal(ordersWritable());
+  if (blocked) throw new Error(blocked);
+  const { data, error } = await orderRpc('save_purchase_order_batch', {
+    p_business_id: request.businessId,
+    p_idempotency_key: request.idempotencyKey,
+    p_confirm: request.confirm,
+    p_employee_id: request.employeeId,
+    p_ordered_on: request.orderedOn,
+    p_expected_on: request.expectedOn,
+    p_notes: request.notes,
+    p_supplier_reference: request.supplierReference,
+    p_groups: request.groups.map((group) => groupPayload(group.supplierId, group.lines)),
+  });
+  if (error) throw new Error(explainPurchaseOrderError(error.message));
+  const replayed = Boolean(data && typeof data === 'object' && !Array.isArray(data) && data.replayed === true);
+  return { replayed };
+}
+
+export async function revisePurchaseOrder(request: SaveOrderRequest & { orderId: string; expectedVersion: number; reason: string; groups: Array<{ supplierId: string; lines: OrderLineInput[] }> }): Promise<void> {
+  const blocked = persistenceRefusal(ordersWritable());
+  if (blocked) throw new Error(blocked);
+  const { error } = await orderRpc('revise_purchase_order', {
+    p_business_id: request.businessId,
+    p_order_id: request.orderId,
+    p_expected_version: request.expectedVersion,
+    p_idempotency_key: request.idempotencyKey,
+    p_employee_id: request.employeeId,
+    p_expected_on: request.expectedOn,
+    p_notes: request.notes,
+    p_reason: request.reason,
+    p_groups: request.groups.map((group) => groupPayload(group.supplierId, group.lines)),
+  });
+  if (error) throw new Error(explainPurchaseOrderError(error.message));
+}
+
+export async function cancelPurchaseOrder(request: { businessId: string; orderId: string; expectedVersion: number; idempotencyKey: string; reason: string }): Promise<void> {
+  const blocked = persistenceRefusal(ordersWritable());
+  if (blocked) throw new Error(blocked);
+  const { error } = await orderRpc('cancel_purchase_order', {
+    p_business_id: request.businessId,
+    p_order_id: request.orderId,
+    p_expected_version: request.expectedVersion,
+    p_idempotency_key: request.idempotencyKey,
+    p_reason: request.reason,
+  });
+  if (error) throw new Error(explainPurchaseOrderError(error.message));
+}
+
+export async function deletePurchaseOrder(request: { businessId: string; orderId: string; expectedVersion: number; idempotencyKey: string; reason: string }): Promise<void> {
+  const blocked = persistenceRefusal(ordersWritable());
+  if (blocked) throw new Error(blocked);
+  const { error } = await orderRpc('delete_purchase_order', {
+    p_business_id: request.businessId,
+    p_order_id: request.orderId,
+    p_expected_version: request.expectedVersion,
+    p_idempotency_key: request.idempotencyKey,
+    p_reason: request.reason,
+  });
+  if (error) throw new Error(explainPurchaseOrderError(error.message));
+}
+
 export async function listPurchaseOrders(businessId: string): Promise<PersistedOrder[]> {
   if (!ordersWritable()) refused();
   const { data, error } = await supabase
@@ -108,6 +195,7 @@ export async function listPurchaseOrders(businessId: string): Promise<PersistedO
       quantity: line.ordered_qty,
       unitCost: line.agreed_unit_cost,
       supplierSku: line.supplier_sku,
+      supplierId: row.supplier_id,
       barcode: line.barcode,
       description: line.description,
       receivedQty: line.received_qty,
