@@ -61,7 +61,8 @@ functions_present AS (
     ('cancel_purchase_order(uuid,uuid,integer,uuid,text)', false),
     ('delete_purchase_order(uuid,uuid,integer,uuid,text)', false),
     ('purchase_order_reservation_state()', false),
-    ('purchase_order_reserved_quantity(uuid,uuid)', false)
+    ('purchase_order_reserved_quantity(uuid,uuid)', false),
+    ('purchase_order_goods_receipt_count(uuid,uuid)', false)
   ) AS expected(signature, should_exist)
 ),
 function_checks AS (
@@ -271,13 +272,42 @@ checks AS (
            WHEN EXISTS (
              SELECT 1 FROM fk_targets
              WHERE referencing_table NOT IN (
-               'purchase_order_lines', 'purchase_receipts', 'purchase_receipt_lines', 'purchase_order_events',
-               'public.purchase_order_lines', 'public.purchase_receipts', 'public.purchase_receipt_lines', 'public.purchase_order_events'
+               'purchase_order_lines', 'purchase_receipts', 'purchase_receipt_lines', 'purchase_order_events', 'goods_receipts',
+               'public.purchase_order_lines', 'public.purchase_receipts', 'public.purchase_receipt_lines', 'public.purchase_order_events', 'public.goods_receipts'
              )
            ) THEN 'UNKNOWN'
+           WHEN EXISTS (
+             SELECT 1 FROM fk_targets
+             WHERE referencing_table IN ('goods_receipts', 'public.goods_receipts')
+               AND delete_action::text IS DISTINCT FROM 'a'
+           ) THEN 'FAIL'
            WHEN EXISTS (SELECT 1 FROM fk_targets) THEN 'PASS' ELSE 'FAIL'
          END,
          coalesce((SELECT string_agg(referencing_table || ':' || delete_action::text, ', ') FROM fk_targets), 'no foreign keys')
+  UNION ALL
+  SELECT 'goods_receipts_dependency',
+         'goods_receipts may reference purchase orders only with NO ACTION, so a deletion cannot remove the receipt.',
+         CASE
+           WHEN to_regclass('public.goods_receipts') IS NULL THEN 'NOT APPLICABLE'
+           WHEN EXISTS (
+             SELECT 1 FROM pg_constraint c
+             WHERE c.contype = 'f'
+               AND c.conrelid = to_regclass('public.goods_receipts')
+               AND c.confrelid = to_regclass('public.purchase_orders')
+               AND c.confdeltype::text = 'a'
+           ) THEN 'PASS'
+           ELSE 'FAIL'
+         END,
+         coalesce((
+           SELECT string_agg(att.attname || '->' || refatt.attname || ':' || c.confdeltype::text, ', ' ORDER BY att.attname)
+           FROM pg_constraint c
+           JOIN LATERAL unnest(c.conkey, c.confkey) AS cols(src, dst) ON true
+           JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = cols.src AND NOT att.attisdropped
+           JOIN pg_attribute refatt ON refatt.attrelid = c.confrelid AND refatt.attnum = cols.dst AND NOT refatt.attisdropped
+           WHERE c.contype = 'f'
+             AND c.conrelid = to_regclass('public.goods_receipts')
+             AND c.confrelid = to_regclass('public.purchase_orders')
+         ), 'goods_receipts has no foreign key to purchase_orders')
   UNION ALL
   SELECT 'po4_present',
          'PO-4 exists and can be inspected without changing it.',
@@ -319,6 +349,16 @@ SELECT jsonb_build_object(
         SELECT count(*) FROM public.inventory_actions a
         WHERE a.reference_meta->>'order_id' = o.id::text
            OR (a.reference_type = 'purchase_order' AND a.reference_id = o.id)
+      ),
+      'goods_receipt_fk', (
+        SELECT coalesce(string_agg(att.attname || '->' || refatt.attname || ':' || c.confdeltype::text, ', ' ORDER BY att.attname), 'none')
+        FROM pg_constraint c
+        JOIN LATERAL unnest(c.conkey, c.confkey) AS cols(src, dst) ON true
+        JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = cols.src AND NOT att.attisdropped
+        JOIN pg_attribute refatt ON refatt.attrelid = c.confrelid AND refatt.attnum = cols.dst AND NOT refatt.attisdropped
+        WHERE c.contype = 'f'
+          AND c.conrelid = to_regclass('public.goods_receipts')
+          AND c.confrelid = to_regclass('public.purchase_orders')
       )
     ) ORDER BY o.business_id), '[]'::jsonb)
     FROM po4 o

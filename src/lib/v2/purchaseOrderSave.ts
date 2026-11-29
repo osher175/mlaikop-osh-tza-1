@@ -90,6 +90,8 @@ export function explainPurchaseOrderError(message: string): string {
   if (text.includes('received cost is fixed')) return 'עלות של כמות שכבר נקלטה נשארת כפי שנקלטה.';
   if (text.includes('reservation infrastructure is incomplete')) return 'תשתית ההקצאות אינה שלמה, ולכן העריכה, הביטול והמחיקה נעצרו. לא בוצע שינוי ולא השתנה מלאי.';
   if (text.includes('reservation would be invalidated')) return 'השינוי היה מקטין מלאי נכנס ששמור להקצאה. לא בוצע שינוי וההקצאות לא שוחררו.';
+  if (text.includes('order has goods receipts')) return 'להזמנה יש קליטת סחורה היסטורית ולכן אינה נמחקת. הקליטה נשארת.';
+  if (text.includes('goods receipt link is incomplete')) return 'הקישור לקליטת הסחורה אינו קריא, ולכן המחיקה נעצרה. לא נמחק כלום.';
   if (text.includes('order has receipts')) return 'ההזמנה כוללת קליטות מלאי ולכן אינה נמחקת.';
   if (text.includes('order has inventory movements')) return 'להזמנה יש תנועות מלאי ולכן אינה נמחקת.';
   if (text.includes('order cannot be edited')) return 'ההזמנה אינה פתוחה לעריכה או לביטול.';

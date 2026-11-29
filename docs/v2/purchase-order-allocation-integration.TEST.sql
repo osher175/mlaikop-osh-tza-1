@@ -776,6 +776,118 @@ BEGIN
     public.purchase_order_reservation_state() = 'absent',
     public.purchase_order_reservation_state()
   );
+
+  UPDATE public.products SET quantity = 3 WHERE id = '99999999-9999-9999-9999-999999999992';
+  SELECT count(*) INTO v_count FROM public.products;
+  INSERT INTO public.purchase_orders (
+    id, business_id, supplier_id, ordering_employee_id, order_number, status, idempotency_key, version, created_by
+  ) VALUES (
+    'fffffff1-ffff-ffff-ffff-fffffffffff1', '44444444-4444-4444-4444-444444444444',
+    '66666666-6666-6666-6666-666666666666', '88888888-8888-8888-8888-888888888888',
+    'PO-SHAPE', 'awaiting_receipt', 'fffffff1-ffff-ffff-ffff-fffffffffff9', 1,
+    '11111111-1111-1111-1111-111111111111'
+  );
+  INSERT INTO public.purchase_order_lines (
+    id, business_id, purchase_order_id, product_id, brand, model, size_label, ordered_qty, agreed_unit_cost
+  ) VALUES
+    ('fffffff1-ffff-ffff-ffff-ffffffffff11', '44444444-4444-4444-4444-444444444444', 'fffffff1-ffff-ffff-ffff-fffffffffff1', NULL, 'Cooper', 'Cooper', '265/70R17', 1, 500),
+    ('fffffff1-ffff-ffff-ffff-ffffffffff12', '44444444-4444-4444-4444-444444444444', 'fffffff1-ffff-ffff-ffff-fffffffffff1', NULL, 'RoadX', 'RoadX', '205/65R15', 12, 112),
+    ('fffffff1-ffff-ffff-ffff-ffffffffff13', '44444444-4444-4444-4444-444444444444', 'fffffff1-ffff-ffff-ffff-fffffffffff1', '99999999-9999-9999-9999-999999999992', 'Falken', 'Falken', '195/65R15', 50, 150);
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'fffffff1-ffff-ffff-ffff-fffffffffff1', 1,
+      '10000000-0000-0000-0000-0000000000c1', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'split suppliers',
+      jsonb_build_array(
+        jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(
+          jsonb_build_object('line_id', 'fffffff1-ffff-ffff-ffff-ffffffffff11', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Cooper', 'model', 'Cooper', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 500, 'received_qty', 0),
+          jsonb_build_object('line_id', 'fffffff1-ffff-ffff-ffff-ffffffffff12', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'RoadX', 'model', 'RoadX', 'size_label', '205/65R15', 'quantity', 12, 'agreed_unit_cost', 112, 'received_qty', 0)
+        )),
+        jsonb_build_object('supplier_id', '77777777-7777-7777-7777-777777777777', 'lines', jsonb_build_array(
+          jsonb_build_object('line_id', 'fffffff1-ffff-ffff-ffff-ffffffffff13', 'product_id', '99999999-9999-9999-9999-999999999992', 'supplier_id', '77777777-7777-7777-7777-777777777777', 'brand', 'Falken', 'model', 'Falken', 'size_label', '195/65R15', 'quantity', 50, 'agreed_unit_cost', 150, 'received_qty', 0)
+        ))
+      )
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'production_shape_split',
+    v_err IS NULL
+      AND (SELECT count(*) FROM public.products) = v_count
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999992') = 3
+      AND (SELECT supplier_id FROM public.purchase_orders WHERE id = 'fffffff1-ffff-ffff-ffff-fffffffffff1') = '66666666-6666-6666-6666-666666666666'
+      AND (SELECT count(*) FROM public.purchase_order_lines WHERE purchase_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1' AND product_id IS NULL) = 2
+      AND (SELECT coalesce(sum(ordered_qty * agreed_unit_cost), 0) FROM public.purchase_order_lines WHERE purchase_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1') = 1844
+      AND (SELECT coalesce(sum(ordered_qty), 0) FROM public.purchase_order_lines l JOIN public.purchase_orders o ON o.id = l.purchase_order_id WHERE o.split_from_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1' AND o.supplier_id = '77777777-7777-7777-7777-777777777777') = 50
+      AND (SELECT coalesce(sum(ordered_qty * agreed_unit_cost), 0) FROM public.purchase_order_lines l JOIN public.purchase_orders o ON o.id = l.purchase_order_id WHERE o.split_from_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1') = 7500
+      AND (SELECT product_id FROM public.purchase_order_lines l JOIN public.purchase_orders o ON o.id = l.purchase_order_id WHERE o.split_from_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1') = '99999999-9999-9999-9999-999999999992'
+      AND (SELECT brand || '|' || model || '|' || size_label FROM public.purchase_order_lines WHERE id = 'fffffff1-ffff-ffff-ffff-ffffffffff11') = 'Cooper|Cooper|265/70R17'
+      AND (SELECT brand || '|' || model || '|' || size_label FROM public.purchase_order_lines WHERE id = 'fffffff1-ffff-ffff-ffff-ffffffffff12') = 'RoadX|RoadX|205/65R15'
+      AND (
+        SELECT coalesce(sum(l.ordered_qty), 0)
+        FROM public.purchase_order_lines l
+        JOIN public.purchase_orders o ON o.id = l.purchase_order_id
+        WHERE o.id = 'fffffff1-ffff-ffff-ffff-fffffffffff1' OR o.split_from_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1'
+      ) = 63
+      AND (
+        SELECT coalesce(sum(l.ordered_qty * l.agreed_unit_cost), 0)
+        FROM public.purchase_order_lines l
+        JOIN public.purchase_orders o ON o.id = l.purchase_order_id
+        WHERE o.id = 'fffffff1-ffff-ffff-ffff-fffffffffff1' OR o.split_from_order_id = 'fffffff1-ffff-ffff-ffff-fffffffffff1'
+      ) = 9344,
+    coalesce(v_err, 'null product lines stayed, Falken moved, stock stayed 3')
+  );
+
+  INSERT INTO public.purchase_orders (
+    id, business_id, supplier_id, ordering_employee_id, order_number, status, idempotency_key, version, created_by
+  ) VALUES (
+    'fffffff2-ffff-ffff-ffff-fffffffffff2', '44444444-4444-4444-4444-444444444444',
+    '66666666-6666-6666-6666-666666666666', '88888888-8888-8888-8888-888888888888',
+    'PO-GR', 'awaiting_receipt', 'fffffff2-ffff-ffff-ffff-fffffffffff9', 1,
+    '11111111-1111-1111-1111-111111111111'
+  );
+  INSERT INTO public.purchase_order_lines (
+    id, business_id, purchase_order_id, product_id, brand, model, size_label, ordered_qty, agreed_unit_cost
+  ) VALUES (
+    'fffffff2-ffff-ffff-ffff-ffffffffff21', '44444444-4444-4444-4444-444444444444',
+    'fffffff2-ffff-ffff-ffff-fffffffffff2', NULL, 'Cooper', 'Cooper', '265/70R17', 1, 500
+  );
+  CREATE TABLE public.goods_receipts (
+    id uuid PRIMARY KEY,
+    purchase_order_id uuid REFERENCES public.purchase_orders(id)
+  );
+  INSERT INTO public.goods_receipts (id, purchase_order_id)
+  VALUES ('fffffff2-ffff-ffff-ffff-ffffffffff31', 'fffffff2-ffff-ffff-ffff-fffffffffff2');
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.delete_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'fffffff2-ffff-ffff-ffff-fffffffffff2', 1,
+      '10000000-0000-0000-0000-0000000000c2', 'linked receipt'
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'goods_receipt_delete_blocked',
+    v_err = 'order has goods receipts'
+      AND EXISTS (SELECT 1 FROM public.purchase_orders WHERE id = 'fffffff2-ffff-ffff-ffff-fffffffffff2')
+      AND (SELECT count(*) FROM public.goods_receipts) = 1
+      AND (SELECT confdeltype::text FROM pg_constraint WHERE conrelid = 'public.goods_receipts'::regclass AND contype = 'f') = 'a',
+    coalesce(v_err, 'missing')
+  );
+  DROP TABLE public.goods_receipts;
+  CREATE TABLE public.goods_receipts (id uuid PRIMARY KEY);
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.delete_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'fffffff2-ffff-ffff-ffff-fffffffffff2', 1,
+      '10000000-0000-0000-0000-0000000000c3', 'unreadable link'
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'goods_receipt_link_incomplete',
+    v_err = 'goods receipt link is incomplete'
+      AND EXISTS (SELECT 1 FROM public.purchase_orders WHERE id = 'fffffff2-ffff-ffff-ffff-fffffffffff2'),
+    coalesce(v_err, 'missing')
+  );
+  DROP TABLE public.goods_receipts;
 END
 $cases$;
 

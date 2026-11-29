@@ -99,6 +99,60 @@ BEGIN
 END;
 $reserved_quantity$;
 
+-- The linking column is read from the live foreign key. No receipt row is deleted
+-- and the foreign key is left unchanged. A missing goods-receipt table means the
+-- dependency is not deployed. A table with no readable link fails closed.
+CREATE OR REPLACE FUNCTION public.purchase_order_goods_receipt_count(p_order_id uuid, p_line_id uuid)
+RETURNS integer
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $goods_receipt_count$
+DECLARE
+  v_rel regclass;
+  v_ref regclass;
+  v_count integer := 0;
+  v_found boolean := false;
+  v_col text;
+  v_one integer;
+BEGIN
+  IF p_line_id IS NULL THEN
+    v_rel := to_regclass('public.goods_receipts');
+    v_ref := to_regclass('public.purchase_orders');
+    IF v_rel IS NULL THEN
+      RETURN 0;
+    END IF;
+  ELSE
+    v_rel := to_regclass('public.goods_receipt_lines');
+    v_ref := to_regclass('public.purchase_order_lines');
+    IF v_rel IS NULL THEN
+      RETURN 0;
+    END IF;
+  END IF;
+  IF v_ref IS NULL THEN
+    RAISE EXCEPTION 'goods receipt link is incomplete';
+  END IF;
+  FOR v_col IN
+    SELECT att.attname
+    FROM pg_constraint c
+    JOIN LATERAL unnest(c.conkey, c.confkey) AS cols(src, dst) ON true
+    JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = cols.src AND NOT att.attisdropped
+    JOIN pg_attribute refatt ON refatt.attrelid = c.confrelid AND refatt.attnum = cols.dst AND NOT refatt.attisdropped
+    WHERE c.contype = 'f'
+      AND c.conrelid = v_rel
+      AND c.confrelid = v_ref
+      AND refatt.attname = 'id'
+  LOOP
+    v_found := true;
+    EXECUTE format('SELECT count(*)::int FROM %s WHERE %I = $1', v_rel::text, v_col)
+      INTO v_one
+      USING CASE WHEN p_line_id IS NULL THEN p_order_id ELSE p_line_id END;
+    v_count := v_count + coalesce(v_one, 0);
+  END LOOP;
+  IF NOT v_found THEN
+    RAISE EXCEPTION 'goods receipt link is incomplete';
+  END IF;
+  RETURN v_count;
+END;
+$goods_receipt_count$;
+
 CREATE OR REPLACE FUNCTION public.save_purchase_order_batch(
   p_business_id uuid,
   p_idempotency_key uuid,
@@ -361,6 +415,17 @@ BEGIN
     v_kept := p_groups->0;
   END IF;
   IF v_kept IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM public.purchase_order_lines l
+      WHERE l.purchase_order_id = p_order_id AND l.received_qty = 0
+        AND l.id NOT IN (
+          SELECT NULLIF(value->>'line_id', '')::uuid FROM jsonb_array_elements(v_kept->'lines')
+          WHERE NULLIF(value->>'line_id', '') IS NOT NULL
+        )
+        AND public.purchase_order_goods_receipt_count(p_order_id, l.id) > 0
+    ) THEN
+      RAISE EXCEPTION 'order has goods receipts';
+    END IF;
     DELETE FROM public.purchase_order_lines
     WHERE purchase_order_id = p_order_id AND received_qty = 0
       AND id NOT IN (
@@ -392,6 +457,13 @@ BEGIN
     END LOOP;
   ELSE
     UPDATE public.purchase_orders SET status = 'cancelled', close_reason = p_reason WHERE id = p_order_id AND business_id = p_business_id;
+    IF EXISTS (
+      SELECT 1 FROM public.purchase_order_lines l
+      WHERE l.purchase_order_id = p_order_id AND l.received_qty = 0
+        AND public.purchase_order_goods_receipt_count(p_order_id, l.id) > 0
+    ) THEN
+      RAISE EXCEPTION 'order has goods receipts';
+    END IF;
     DELETE FROM public.purchase_order_lines WHERE purchase_order_id = p_order_id AND received_qty = 0;
   END IF;
   FOR v_group IN SELECT value FROM jsonb_array_elements(p_groups) LOOP
@@ -573,6 +645,14 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'order has inventory movements';
   END IF;
+  IF public.purchase_order_goods_receipt_count(p_order_id, NULL) > 0
+     OR EXISTS (
+       SELECT 1 FROM public.purchase_order_lines l
+       WHERE l.purchase_order_id = p_order_id
+         AND public.purchase_order_goods_receipt_count(p_order_id, l.id) > 0
+     ) THEN
+    RAISE EXCEPTION 'order has goods receipts';
+  END IF;
   v_reservation_state := public.purchase_order_reservation_state();
   IF v_reservation_state = 'incomplete' THEN
     RAISE EXCEPTION 'reservation infrastructure is incomplete';
@@ -619,5 +699,6 @@ REVOKE ALL ON FUNCTION public.delete_purchase_order(uuid, uuid, integer, uuid, t
 GRANT EXECUTE ON FUNCTION public.delete_purchase_order(uuid, uuid, integer, uuid, text) TO authenticated;
 REVOKE ALL ON FUNCTION public.purchase_order_reservation_state() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.purchase_order_reserved_quantity(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.purchase_order_goods_receipt_count(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 COMMIT;

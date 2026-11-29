@@ -285,6 +285,9 @@ assert.equal(preflight.includes('FROM public.inventory_reservation_operations'),
 assert.equal(verify.includes('FROM public.inventory_reservations'), false);
 assert.equal(verify.includes('FROM public.inventory_reservation_operations'), false);
 assert.equal(sql.includes('order has receipts'), true);
+assert.equal(sql.includes('order has goods receipts'), true);
+assert.equal(sql.includes('DELETE FROM public.goods_receipts'), false);
+assert.equal(sql.includes('DROP CONSTRAINT'), false);
 assert.equal(sql.includes('order has inventory movements'), true);
 assert.equal(sql.includes('split_from_order_id'), true);
 assert.equal(sql.includes('purchase_order_audit'), true);

@@ -171,9 +171,37 @@ checks AS (
             AND NOT has_function_privilege('anon', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
             AND NOT has_function_privilege('authenticated', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
             AND NOT has_function_privilege('service_role', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
+            AND to_regprocedure('public.purchase_order_goods_receipt_count(uuid,uuid)') IS NOT NULL
+            AND NOT has_function_privilege('anon', 'public.purchase_order_goods_receipt_count(uuid,uuid)', 'EXECUTE')
+            AND NOT has_function_privilege('authenticated', 'public.purchase_order_goods_receipt_count(uuid,uuid)', 'EXECUTE')
+            AND NOT has_function_privilege('service_role', 'public.purchase_order_goods_receipt_count(uuid,uuid)', 'EXECUTE')
            THEN 'PASS' ELSE 'FAIL'
          END,
          'helpers revoked from anon, authenticated, and service_role'
+  UNION ALL
+  SELECT 'goods_receipts_dependency',
+         'goods_receipts may reference purchase orders only with NO ACTION, so a deletion cannot remove the receipt.',
+         CASE
+           WHEN to_regclass('public.goods_receipts') IS NULL THEN 'NOT APPLICABLE'
+           WHEN EXISTS (
+             SELECT 1 FROM pg_constraint c
+             WHERE c.contype = 'f'
+               AND c.conrelid = to_regclass('public.goods_receipts')
+               AND c.confrelid = to_regclass('public.purchase_orders')
+               AND c.confdeltype::text = 'a'
+           ) THEN 'PASS'
+           ELSE 'FAIL'
+         END,
+         coalesce((
+           SELECT string_agg(att.attname || '->' || refatt.attname || ':' || c.confdeltype::text, ', ' ORDER BY att.attname)
+           FROM pg_constraint c
+           JOIN LATERAL unnest(c.conkey, c.confkey) AS cols(src, dst) ON true
+           JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = cols.src AND NOT att.attisdropped
+           JOIN pg_attribute refatt ON refatt.attrelid = c.confrelid AND refatt.attnum = cols.dst AND NOT refatt.attisdropped
+           WHERE c.contype = 'f'
+             AND c.conrelid = to_regclass('public.goods_receipts')
+             AND c.confrelid = to_regclass('public.purchase_orders')
+         ), 'goods_receipts has no foreign key to purchase_orders')
   UNION ALL
   SELECT 'po4_unchanged_shape',
          'PO-4 still exists and has no split reference.',
@@ -222,6 +250,17 @@ SELECT jsonb_build_object(
         SELECT count(*) FROM public.inventory_actions a
         WHERE a.reference_meta->>'order_id' = o.id::text
            OR (a.reference_type = 'purchase_order' AND a.reference_id = o.id)
+      ),
+      'goods_receipt_count', public.purchase_order_goods_receipt_count(o.id, NULL),
+      'goods_receipt_fk', (
+        SELECT coalesce(string_agg(att.attname || '->' || refatt.attname || ':' || c.confdeltype::text, ', ' ORDER BY att.attname), 'none')
+        FROM pg_constraint c
+        JOIN LATERAL unnest(c.conkey, c.confkey) AS cols(src, dst) ON true
+        JOIN pg_attribute att ON att.attrelid = c.conrelid AND att.attnum = cols.src AND NOT att.attisdropped
+        JOIN pg_attribute refatt ON refatt.attrelid = c.confrelid AND refatt.attnum = cols.dst AND NOT refatt.attisdropped
+        WHERE c.contype = 'f'
+          AND c.conrelid = to_regclass('public.goods_receipts')
+          AND c.confrelid = to_regclass('public.purchase_orders')
       )
     ) ORDER BY o.business_id), '[]'::jsonb)
     FROM po4 o
