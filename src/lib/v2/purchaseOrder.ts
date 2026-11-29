@@ -22,6 +22,8 @@ export interface OrderLineInput {
   quantity: number;
   unitCost: number | null;
   supplierSku: string | null;
+  /** Set when the line was assigned to a supplier. A later header change must not replace it. */
+  supplierId?: string | null;
   barcode?: string | null;
   description?: string | null;
 }

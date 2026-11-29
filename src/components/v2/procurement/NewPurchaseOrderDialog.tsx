@@ -11,7 +11,8 @@ import { cn } from '@/lib/utils';
 import {
   confirmProblems, draftProblems, lineReady, lineTotal, moneyInputValid, orderTotals, ordersWritable, type OrderLineInput,
 } from '@/lib/v2/purchaseOrder';
-import { savePurchaseOrder, type PersistedOrder } from '@/lib/v2/purchaseOrderWrite';
+import { groupBySupplier, linesMissingSupplier, planOrderEdit } from '@/lib/v2/purchaseOrderAllocation';
+import { revisePurchaseOrder, savePurchaseOrder, savePurchaseOrderBatch, type PersistedOrder } from '@/lib/v2/purchaseOrderWrite';
 
 const ils = new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 2 });
 const SIZE = /\d{3}\/\d{2}\s?R\d{2}/i;
@@ -20,9 +21,10 @@ const today = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
-const blank = (): OrderLineInput => ({
+type FormLine = OrderLineInput & { receivedQty: number; persisted: boolean };
+const blank = (): FormLine => ({
   key: crypto.randomUUID(), productId: null, brand: '', model: '', sizeLabel: '', loadIndex: '', speedRating: '',
-  quantity: 1, unitCost: null, supplierSku: null, barcode: null, description: null,
+  quantity: 1, unitCost: null, supplierSku: null, supplierId: null, barcode: null, description: null, receivedQty: 0, persisted: false,
 });
 
 export const NewPurchaseOrderDialog: React.FC<{
@@ -39,10 +41,12 @@ export const NewPurchaseOrderDialog: React.FC<{
   const [reference, setReference] = useState('');
   const [expectedOn, setExpectedOn] = useState('');
   const [notes, setNotes] = useState('');
-  const [lines, setLines] = useState<OrderLineInput[]>([]);
+  const [lines, setLines] = useState<FormLine[]>([]);
+  const [reviewingSplit, setReviewingSplit] = useState(false);
+  const [editReason, setEditReason] = useState('');
   const [mode, setMode] = useState<'existing' | 'new'>('existing');
   const [search, setSearch] = useState('');
-  const [draft, setDraft] = useState<OrderLineInput>(blank);
+  const [draft, setDraft] = useState<FormLine>(blank);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [sealed, setSealed] = useState(false);
@@ -63,8 +67,10 @@ export const NewPurchaseOrderDialog: React.FC<{
   const totals = orderTotals(lines);
   const draftIssues = draftProblems({ supplierId, employeeId, lines });
   const confirmIssues = confirmProblems({ supplierId, employeeId, lines });
-  const canDraft = authorized && !pending && !sealed && draftIssues.length === 0;
-  const canConfirm = authorized && !pending && !sealed && confirmIssues.length === 0;
+  const withoutHeaderSupplier = (problems: string[]) => problems.filter((problem) => problem !== 'חסר ספק.');
+  const suppliersReady = linesMissingSupplier(lines, supplierId) === 0 && groupBySupplier(lines, supplierId).length > 0;
+  const canDraft = authorized && !pending && !sealed && withoutHeaderSupplier(draftIssues).length === 0 && suppliersReady;
+  const canConfirm = authorized && !pending && !sealed && withoutHeaderSupplier(confirmIssues).length === 0 && suppliersReady;
   useEffect(() => {
     if (!open) {
       session.current = null;
@@ -83,7 +89,9 @@ export const NewPurchaseOrderDialog: React.FC<{
     setReference(order?.supplierReference ?? '');
     setExpectedOn(order?.expectedOn ?? '');
     setNotes(order?.notes ?? '');
-    setLines(order ? order.lines.map((line) => ({ ...line })) : []);
+    setReviewingSplit(false);
+    setEditReason('');
+    setLines(order ? order.lines.map((line) => ({ ...line, supplierId: line.supplierId ?? order.supplierId, receivedQty: line.receivedQty, persisted: true })) : []);
     setDraft(blank());
     setDraftError(null);
   }, [open, order]);
@@ -97,46 +105,72 @@ export const NewPurchaseOrderDialog: React.FC<{
     enabled: open && mode === 'existing' && !!activeBusinessId && search.trim().length >= 2,
     queryFn: async () => {
       const term = search.trim().replace(/%/g, '');
-      const { data, error } = await supabase.from('products').select('id, name, barcode, brands(name)').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(12);
+      const { data, error } = await supabase.from('products').select('id, name, barcode, supplier_id, brands(name)').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(12);
       if (error) throw error;
       return data ?? [];
     },
   });
 
-  const addCatalog = (row: { id: string; name: string; barcode: string | null; brands: { name: string } | { name: string }[] | null }) => {
+  const addCatalog = (row: { id: string; name: string; barcode: string | null; supplier_id: string | null; brands: { name: string } | { name: string }[] | null }) => {
     const brand = Array.isArray(row.brands) ? row.brands[0]?.name : row.brands?.name;
-    setLines((current) => [...current, {
+    const added: FormLine = {
       ...blank(), productId: row.id, brand: brand ?? '', model: row.name, sizeLabel: row.name.match(SIZE)?.[0] ?? '', barcode: row.barcode,
-    }]);
+      supplierId: row.supplier_id ?? supplierId, receivedQty: 0, persisted: false,
+    };
+    setLines((current) => [...current, added]);
     setSearch('');
+    setReviewingSplit(false);
   };
   const addNew = () => {
     const problem = lineReady(draft, true);
     if (problem) { setDraftError(problem); return; }
-    setLines((current) => [...current, draft]);
+    const added: FormLine = { ...draft, supplierId: draft.supplierId ?? supplierId, receivedQty: draft.receivedQty, persisted: false };
+    setLines((current) => [...current, added]);
     setDraft(blank());
     setDraftError(null);
+    setReviewingSplit(false);
   };
+  const groups = groupBySupplier(lines, supplierId);
+  const missingSuppliers = linesMissingSupplier(lines, supplierId);
+  const supplierName = (id: string) => (suppliers.data ?? []).find((row) => row.id === id)?.name ?? 'ספק לא רשום';
+  const needsServerSplit = Boolean(order) && (groups.length > 1 || order.status !== 'draft' || lines.some((line) => line.receivedQty > 0));
   const save = async (confirm: boolean) => {
     if (pending || sealed || !activeBusinessId) return;
-    const issues = confirm ? confirmIssues : draftIssues;
-    if (!authorized || issues.length > 0) return;
+    if (missingSuppliers > 0) { setSaveError('לכל שורה חייב להיות ספק. הספק בכותרת אינו מחליף ספק שכבר נבחר לשורה.'); return; }
+    if (!employeeId) { setSaveError('חסר העובד שהזמין.'); return; }
+    if (groups.length > 1 && !reviewingSplit) { setReviewingSplit(true); return; }
+    const issues = confirm ? confirmIssues.filter((problem) => problem !== 'חסר ספק.') : draftIssues.filter((problem) => problem !== 'חסר ספק.');
+    if (!authorized || issues.length > 0 || groups.length === 0) { setSaveError(issues[0] ?? 'ההזמנה אינה שלמה.'); return; }
     setPending(true);
     setSaveError(null);
     try {
+      if (needsServerSplit && order) {
+        const plan = planOrderEdit({ status: order.status, orderSupplierId: order.supplierId ?? groups[0].supplierId, lines: lines.map((line) => ({ ...line, lineId: line.persisted ? line.key : null })) });
+        if (plan.ok === false) throw new Error(plan.reason);
+        if (!editReason.trim()) throw new Error('נדרשת סיבה.');
+        await revisePurchaseOrder({
+          businessId: activeBusinessId, idempotencyKey: requestKey.current, confirm, orderId: order.id, expectedVersion: order.version,
+          supplierId: groups[0].supplierId, employeeId, orderedOn, expectedOn: expectedOn || null, supplierReference: reference || null,
+          notes: notes || null, lines, reason: editReason.trim(), groups,
+        });
+        setSealed(true);
+        await onSaved?.({ id: order.id, confirm });
+        return;
+      }
+      if (!order && groups.length > 1) {
+        await savePurchaseOrderBatch({
+          businessId: activeBusinessId, idempotencyKey: requestKey.current, confirm, orderId: null, expectedVersion: null,
+          supplierId: groups[0].supplierId, employeeId, orderedOn, expectedOn: expectedOn || null, supplierReference: reference || null,
+          notes: notes || null, lines, groups,
+        });
+        setSealed(true);
+        await onSaved?.({ id: '', confirm });
+        return;
+      }
       const saved = await savePurchaseOrder({
-        businessId: activeBusinessId,
-        idempotencyKey: requestKey.current,
-        confirm,
-        orderId: order?.id ?? null,
-        expectedVersion: order?.version ?? null,
-        supplierId,
-        employeeId,
-        orderedOn,
-        expectedOn: expectedOn || null,
-        supplierReference: reference || null,
-        notes: notes || null,
-        lines,
+        businessId: activeBusinessId, idempotencyKey: requestKey.current, confirm, orderId: order?.id ?? null, expectedVersion: order?.version ?? null,
+        supplierId: groups[0].supplierId, employeeId, orderedOn, expectedOn: expectedOn || null, supplierReference: reference || null,
+        notes: notes || null, lines,
       });
       setSealed(true);
       await onSaved?.({ id: saved.id, confirm });
@@ -165,7 +199,7 @@ export const NewPurchaseOrderDialog: React.FC<{
               <ClipboardList className="h-5 w-5" />
             </span>
             <div>
-              <DialogTitle className="text-[22px] font-extrabold leading-none">{order ? 'עריכת טיוטת הזמנה' : 'הזמנת רכש חדשה'}</DialogTitle>
+              <DialogTitle className="text-[22px] font-extrabold leading-none">{order ? 'עריכת הזמנה' : 'הזמנת רכש חדשה'}</DialogTitle>
               <DialogDescription className="mt-1 text-xs text-v2-muted">תיעוד הזמנה מול ספק לצורך מעקב, קליטה ועדכון מלאי</DialogDescription>
             </div>
           </div>
@@ -179,12 +213,13 @@ export const NewPurchaseOrderDialog: React.FC<{
             <h3 className="mb-2 flex items-center gap-2 text-sm font-extrabold"><CalendarDays className="h-4 w-4 text-[#12b981]" aria-hidden />פרטי הזמנה</h3>
             <div className="grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-5">
               <Field label="תאריך הזמנה" required><input type="date" aria-label="תאריך הזמנה" value={orderedOn} onChange={(event) => setOrderedOn(event.target.value)} className={fieldClass} /></Field>
-              <Field label="ספק" required>
-                <select aria-label="ספק" value={supplierId ?? ''} onChange={(event) => setSupplierId(event.target.value || null)} className={fieldClass}>
+              <Field label="ספק לשורות חדשות" required>
+                <select aria-label="ספק לשורות חדשות" value={supplierId ?? ''} onChange={(event) => setSupplierId(event.target.value || null)} className={fieldClass}>
                   <option value="">בחירת ספק</option>
                   {(suppliers.data ?? []).map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
                 </select>
                 {suppliers.isError && <span className="text-xs font-semibold text-v2-red">רשימת הספקים לא נטענה.</span>}
+                <span className="mt-1 block text-[11px] font-semibold text-v2-muted">שינוי כאן חל רק על שורה חדשה. שורה שכבר נוספה נשארת עם הספק שלה.</span>
               </Field>
               <Field label="מי הזמין" required>
                 <select aria-label="מי הזמין" value={employeeId ?? ''} onChange={(event) => setEmployeeId(event.target.value || null)} className={fieldClass}>
@@ -260,7 +295,7 @@ export const NewPurchaseOrderDialog: React.FC<{
 
             <div className={cn('mt-3 space-y-2', lines.length > 0 && 'max-h-[min(34vh,320px)] overflow-y-auto')}>
               {lines.length === 0 && <p className="rounded-[14px] border border-dashed border-[#dbe4ee] px-3 py-2.5 text-center text-sm text-v2-muted">עדיין אין שורות. מוצר שנוסף מופיע כאן עם מידה, עומס, כמות, עלות וסה״כ שורה.</p>}
-              {lines.map((line) => <TireLine key={line.key} line={line} setLines={setLines} />)}
+              {lines.map((line) => <TireLine key={line.key} line={line} setLines={setLines} suppliers={(suppliers.data ?? []).map((row) => ({ id: row.id, name: row.name }))} />)}
             </div>
           </section>
 
@@ -269,17 +304,27 @@ export const NewPurchaseOrderDialog: React.FC<{
               <p className="text-xs font-bold text-[#0f9f6e]">{totals.lines} שורות · {totals.units} יחידות</p>
               <p className="mt-1 text-sm font-bold text-v2-navy">סה״כ הזמנה</p>
               <p className="mt-1 text-[26px] font-extrabold leading-none text-[#0f9f6e]">{totals.amount === null ? 'לא זמין' : <Bidi>{ils.format(totals.amount)}</Bidi>}</p>
+              <p className="mt-1 text-xs font-extrabold text-[#0f9f6e]">{groups.length === 1 ? 'תישמר הזמנת רכש אחת' : `ייווצרו ${groups.length} הזמנות רכש`}</p>
               <p className="mt-1.5 text-[11px] leading-snug text-[#3d6b5a]">הסכום הוא מחיר הרכישה שהוזן. אין פירוק מע״מ, כי מחירי הספק אינם מסומנים ככוללים או לא כוללים מע״מ.</p>
             </div>
             <label className="rounded-[18px] border border-[#e6eef6] bg-white p-3 text-sm font-bold text-v2-muted">הערות נוספות
               <textarea aria-label="הערות" value={notes} onChange={(event) => setNotes(event.target.value)} rows={2} placeholder="למשל: תנאי אספקה, הערות למחסן, מספר הזמנה אצל הספק" className="mt-1.5 min-h-[4.25rem] w-full resize-y rounded-[14px] border border-[#dbe4ee] px-3 py-2 font-normal text-v2-text" />
             </label>
           </div>
-          {confirmIssues.length > 0 && (lines.length > 0 || supplierId || employeeId) && (
+          {withoutHeaderSupplier(confirmIssues).length > 0 && (lines.length > 0 || supplierId || employeeId) && (
             <ul className="rounded-[14px] bg-[#fff1f2] px-3 py-2 text-sm font-semibold text-v2-red" role="alert">
-              {confirmIssues.slice(0, 4).map((problem) => <li key={problem}>{problem}</li>)}
+              {withoutHeaderSupplier(confirmIssues).slice(0, 4).map((problem) => <li key={problem}>{problem}</li>)}
             </ul>
           )}
+          {reviewingSplit && (
+            <section className="rounded-[14px] border border-[#d7f3ec] bg-[#f4fcf9] px-3 py-2" aria-label="חלוקה לספקים">
+              <p className="text-sm font-extrabold">ייווצרו {groups.length} הזמנות רכש, הזמנה אחת לכל ספק.</p>
+              <ul className="mt-1 text-sm">
+                {groups.map((group) => <li key={group.supplierId}>{supplierName(group.supplierId)} · {group.lines.length} שורות · {group.lines.reduce((sum, line) => sum + line.quantity, 0)} יחידות</li>)}
+              </ul>
+            </section>
+          )}
+          {needsServerSplit && <label className="block text-xs font-bold">סיבת העריכה<input aria-label="סיבת העריכה" value={editReason} onChange={(event) => setEditReason(event.target.value)} className={`mt-1 ${fieldClass}`} /></label>}
           {saveError && <p className="rounded-[14px] bg-[#fff1f2] px-3 py-2 text-sm font-bold text-v2-red" role="alert">{saveError}</p>}
           {!writable && <p className="rounded-[14px] bg-[#fff7ed] px-3 py-2 text-xs font-semibold text-[#c2410c]">שמירה כטיוטה ושמירת הזמנה כבויות. טיוטה אינה הזמנה שסוכמה, ואין שמירה מקומית במקום הספר.</p>}
         </div>
@@ -290,7 +335,7 @@ export const NewPurchaseOrderDialog: React.FC<{
           </button>
           <div className="flex flex-col gap-2 sm:flex-row">
             <button type="button" disabled={!canDraft} title={writable ? (draftIssues[0] ?? 'שמירה כטיוטה') : 'ספר ההזמנות כבוי'} className={cn('h-11 rounded-[14px] border border-[#dbe4ee] px-4 font-bold', !canDraft && 'opacity-50')} onClick={() => { void save(false); }}>{pending ? 'שומר…' : 'שמירה כטיוטה'}</button>
-            <button type="button" disabled={!canConfirm} title={writable ? (confirmIssues[0] ?? 'שמירת הזמנה') : 'ספר ההזמנות כבוי'} className={cn('h-11 rounded-[14px] bg-[#12b981] px-5 font-extrabold text-white', !canConfirm && 'opacity-50')} onClick={() => { void save(true); }}>{pending ? 'שומר…' : 'שמירת הזמנה'}</button>
+            <button type="button" disabled={!canConfirm} title={writable ? (confirmIssues[0] ?? 'שמירת הזמנה') : 'ספר ההזמנות כבוי'} className={cn('h-11 rounded-[14px] bg-[#12b981] px-5 font-extrabold text-white', !canConfirm && 'opacity-50')} onClick={() => { void save(true); }}>{pending ? 'שומר…' : groups.length > 1 && !reviewingSplit ? 'הצגת חלוקה לספקים' : 'שמירת הזמנה'}</button>
           </div>
         </footer>
       </DialogContent>
@@ -302,7 +347,7 @@ const Field: React.FC<{ label: string; required?: boolean; children: React.React
   <label className="block text-xs font-extrabold text-[#607086]">{required ? `* ${label}` : label}<span className="mt-1 block font-normal">{children}</span></label>
 );
 
-const TireLine: React.FC<{ line: OrderLineInput; setLines: React.Dispatch<React.SetStateAction<OrderLineInput[]>> }> = ({ line, setLines }) => {
+const TireLine: React.FC<{ line: FormLine; suppliers: Array<{ id: string; name: string }>; setLines: React.Dispatch<React.SetStateAction<FormLine[]>> }> = ({ line, suppliers, setLines }) => {
   const total = lineTotal(line.quantity, line.unitCost);
   const loadSpeed = [line.loadIndex, line.speedRating].filter(Boolean).join('') || 'לא רשום';
   return (
@@ -313,23 +358,29 @@ const TireLine: React.FC<{ line: OrderLineInput; setLines: React.Dispatch<React.
           <p className="mt-0.5 text-xs font-bold text-[#0f9f6e]">{line.brand || 'מותג לא רשום'} · {line.productId ? 'מוצר קיים' : 'מפרט חדש, בלי מלאי'}</p>
           {line.barcode && <p className="mt-0.5 text-xs text-v2-muted">ברקוד <Bidi>{line.barcode}</Bidi></p>}
         </div>
-        <button type="button" aria-label="הסרת שורה" onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))} className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] border border-[#dbe4ee] text-[#b42318]">
+        <button type="button" aria-label="הסרת שורה" disabled={line.receivedQty > 0} onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))} className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] border border-[#dbe4ee] text-[#b42318] disabled:opacity-40">
           <Trash2 className="h-4 w-4" />
         </button>
       </div>
-      <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-[140px_140px_1fr_140px_150px] md:items-end">
+      <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6 md:items-end">
         <Spec label="מידה" value={line.sizeLabel || 'לא רשומה'} />
         <Spec label="עומס / מהירות" value={loadSpeed} />
         <div>
           <p className="mb-1 text-[11px] font-extrabold text-[#607086]">כמות</p>
           <span className="inline-flex h-12 items-center rounded-[14px] border border-[#dbe4ee] bg-[#f8fbfd]">
             <button type="button" aria-label="הוספה" className="grid h-12 w-11 place-items-center" onClick={() => setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantity: row.quantity + 1 } : row))}><Plus className="h-4 w-4" /></button>
-            <input aria-label={`כמות ${line.model || 'שורה'}`} inputMode="numeric" value={line.quantity} className="h-12 w-14 bg-transparent text-center text-base font-extrabold" onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantity: Number(event.target.value) } : row))} />
-            <button type="button" aria-label="הפחתה" disabled={line.quantity <= 1} className="grid h-12 w-11 place-items-center disabled:opacity-40" onClick={() => setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantity: Math.max(1, row.quantity - 1) } : row))}><Minus className="h-4 w-4" /></button>
+            <input aria-label={`כמות ${line.model || 'שורה'}`} inputMode="numeric" value={line.quantity} className="h-12 w-14 bg-transparent text-center text-base font-extrabold" onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantity: Math.max(row.receivedQty, Number(event.target.value) || 0) } : row))} />
+            <button type="button" aria-label="הפחתה" disabled={line.quantity <= Math.max(1, line.receivedQty)} className="grid h-12 w-11 place-items-center disabled:opacity-40" onClick={() => setLines((current) => current.map((row) => row.key === line.key ? { ...row, quantity: Math.max(row.receivedQty || 1, row.quantity - 1) } : row))}><Minus className="h-4 w-4" /></button>
           </span>
         </div>
+        <label className="text-[11px] font-extrabold text-[#607086]">ספק השורה
+          <select aria-label={`ספק ${line.model || 'שורה'}`} disabled={line.receivedQty > 0} value={line.supplierId ?? ''} className="mt-1 h-12 w-full rounded-[14px] border border-[#dbe4ee] px-2 text-sm font-bold disabled:bg-[#f4f7fb]" onChange={(event) => setLines((current) => current.map((row) => row.key === line.key ? { ...row, supplierId: event.target.value || null } : row))}>
+            <option value="">בחירת ספק</option>
+            {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
+          </select>
+        </label>
         <label className="text-[11px] font-extrabold text-[#607086]">עלות ליחידה
-          <input aria-label={`עלות ${line.model || 'שורה'}`} value={line.unitCost ?? ''} placeholder="עלות" className="mt-1 h-12 w-full rounded-[14px] border border-[#dbe4ee] px-3 text-sm font-bold" onChange={(event) => {
+          <input aria-label={`עלות ${line.model || 'שורה'}`} disabled={line.receivedQty > 0} value={line.unitCost ?? ''} placeholder="עלות" className="mt-1 h-12 w-full rounded-[14px] border border-[#dbe4ee] px-3 text-sm font-bold disabled:bg-[#f4f7fb]" onChange={(event) => {
             const money = moneyInputValid(event.target.value);
             if (money !== false) setLines((current) => current.map((row) => row.key === line.key ? { ...row, unitCost: money } : row));
           }} />

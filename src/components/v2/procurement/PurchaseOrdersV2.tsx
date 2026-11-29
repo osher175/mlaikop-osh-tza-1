@@ -6,12 +6,15 @@ import {
 import { Bidi } from '@/components/v2';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import { useActiveBusiness } from '@/hooks/useActiveBusiness';
 import { usePurchaseOrders } from '@/hooks/v2/usePurchaseOrders';
 import {
   canReceive, filterOrders, lineTotal, ORDER_STATUS_LABEL, orderTotals, ordersWritable, type OrderPeriod, type OrderStatus,
 } from '@/lib/v2/purchaseOrder';
 import type { PersistedOrder } from '@/lib/v2/purchaseOrderWrite';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { NewPurchaseOrderDialog } from '@/components/v2/procurement/NewPurchaseOrderDialog';
+import { cancelPurchaseOrder, deletePurchaseOrder } from '@/lib/v2/purchaseOrderWrite';
 
 const COLUMNS = ['מס׳ הזמנה', 'תאריך', 'ספק', 'סטטוס', 'סה״כ הזמנה', 'נקלט', 'יתרה', 'אספקה צפויה', 'פעולות'];
 
@@ -54,6 +57,7 @@ export const PurchaseOrdersV2: React.FC<PurchaseOrdersV2Props> = ({
   onOpenSettings,
 }) => {
   const ledger = usePurchaseOrders();
+  const { activeBusinessId } = useActiveBusiness();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<OrderStatus | 'all'>('all');
   const [period, setPeriod] = useState<OrderPeriod>('month');
@@ -66,10 +70,35 @@ export const PurchaseOrdersV2: React.FC<PurchaseOrdersV2Props> = ({
   const rows = useMemo(() => filterOrders(ledger.orders, search, status, period, today), [ledger.orders, period, search, status, today]);
   const filtered = search !== '' || status !== 'all' || period !== 'month';
   const selected = rows.find((order) => order.id === selectedId) ?? ledger.orders.find((order) => order.id === selectedId) ?? null;
-  const editing = ledger.orders.find((order) => order.id === editingId && order.status === 'draft') ?? null;
+  const editing = ledger.orders.find((order) => order.id === editingId && order.status !== 'completed' && order.status !== 'cancelled') ?? null;
+  const [decision, setDecision] = useState<{ order: PersistedOrder; action: 'cancel' | 'delete' } | null>(null);
+  const [reason, setReason] = useState('');
+  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState(false);
   const agreed = ledger.orders.filter((order) => order.status !== 'draft' && order.status !== 'cancelled' && order.orderedOn.slice(0, 7) === today.slice(0, 7));
   const monthAmount = agreed.some((order) => orderTotals(order.lines).amount === null) ? null : agreed.reduce((sum, order) => sum + (orderTotals(order.lines).amount ?? 0), 0);
   const valuesReady = writable && !ledger.isLoading && !ledger.isError;
+  const editable = (order: PersistedOrder) => writable && order.status !== 'completed' && order.status !== 'cancelled';
+  const deletable = (order: PersistedOrder) => writable && (order.status === 'draft' || order.status === 'awaiting_receipt') && order.lines.every((line) => line.receivedQty === 0);
+  const decide = async () => {
+    if (!decision || !activeBusinessId || !reason.trim() || deciding) return;
+    setDeciding(true);
+    setDecisionError(null);
+    try {
+      const request = { businessId: activeBusinessId, orderId: decision.order.id, expectedVersion: decision.order.version, idempotencyKey: crypto.randomUUID(), reason: reason.trim() };
+      if (decision.action === 'cancel') await cancelPurchaseOrder(request);
+      else await deletePurchaseOrder(request);
+      await ledger.reload();
+      setSelectedId(decision.action === 'delete' ? null : decision.order.id);
+      setNotice(decision.action === 'delete' ? 'ההזמנה נמחקה. נשמרה רשומת ביקורת והמלאי לא השתנה.' : 'ההזמנה בוטלה. הקליטות והמלאי הפיזי נשארו.');
+      setDecision(null);
+      setReason('');
+    } catch (error) {
+      setDecisionError(error instanceof Error ? error.message : 'הפעולה לא הושלמה.');
+    } finally {
+      setDeciding(false);
+    }
+  };
 
   return (
     <div data-screen="purchase-orders-visual" className="font-[Heebo] text-v2-text" dir="rtl">
@@ -167,7 +196,7 @@ export const PurchaseOrdersV2: React.FC<PurchaseOrdersV2Props> = ({
                     <LedgerState filtered={filtered} count={rows.length} loading={ledger.isLoading} error={ledger.isError} />
                   </td>
                 </tr>
-              ) : rows.map((order) => <OrderRow key={order.id} order={order} selected={selected?.id === order.id} onSelect={() => setSelectedId(selected?.id === order.id ? null : order.id)} />)}
+              ) : rows.map((order) => <OrderRow key={order.id} order={order} selected={selected?.id === order.id} onSelect={() => setSelectedId(selected?.id === order.id ? null : order.id)} onEdit={editable(order) ? () => setEditingId(order.id) : undefined} onCancel={editable(order) ? () => { setDecision({ order, action: 'cancel' }); setReason(''); setDecisionError(null); } : undefined} onDelete={deletable(order) ? () => { setDecision({ order, action: 'delete' }); setReason(''); setDecisionError(null); } : undefined} />)}
             </tbody>
           </table>
         </div>
@@ -187,7 +216,12 @@ export const PurchaseOrdersV2: React.FC<PurchaseOrdersV2Props> = ({
           )}
         </div>
         {selected && (
-          <OrderDetail order={selected} onEdit={selected.status === 'draft' && writable ? () => setEditingId(selected.id) : undefined} />
+          <OrderDetail
+            order={selected}
+            onEdit={editable(selected) ? () => setEditingId(selected.id) : undefined}
+            onCancel={editable(selected) ? () => { setDecision({ order: selected, action: 'cancel' }); setReason(''); setDecisionError(null); } : undefined}
+            onDelete={deletable(selected) ? () => { setDecision({ order: selected, action: 'delete' }); setReason(''); setDecisionError(null); } : undefined}
+          />
         )}
       </section>
       {!selected && (
@@ -201,14 +235,28 @@ export const PurchaseOrdersV2: React.FC<PurchaseOrdersV2Props> = ({
         onClose={() => { setCreating(false); setEditingId(null); }}
         onSaved={async ({ id, confirm }) => {
           await ledger.reload();
-          setSelectedId(id);
+          setSelectedId(id || null);
           setCreating(false);
           setEditingId(null);
           setNotice(confirm
-            ? 'ההזמנה נשמרה וממתינה לקליטה. לא נשלח דבר לספק ולא השתנה מלאי.'
+            ? 'ההזמנה נשמרה לפי הספק של כל שורה. לא נשלח דבר לספק ולא השתנה מלאי.'
             : 'הטיוטה נשמרה בלי מספר הזמנה. אפשר לפתוח אותה שוב כדי לעדכן או לאשר.');
         }}
       />
+      <Dialog open={decision !== null} onOpenChange={(open) => { if (!open && !deciding) setDecision(null); }}>
+        <DialogContent dir="rtl" className="max-w-md font-[Heebo]">
+          <DialogTitle>{decision?.action === 'delete' ? 'מחיקת הזמנה' : 'ביטול הזמנה'}</DialogTitle>
+          <p className="text-sm text-v2-muted">{decision?.action === 'delete' ? 'המחיקה תתבצע רק אם אין קליטות, תנועות מלאי, הקצאות פעילות או תלות כספית. המלאי הפיזי לא יימחק.' : 'ההזמנה תישמר כמבוטלת. קליטות קיימות ומלאי פיזי לא ישתנו, והקצאות לקוח לא ישוחררו.'}</p>
+          <label className="mt-3 block text-sm font-bold">סיבה
+            <input aria-label="סיבת הפעולה" value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 h-11 w-full rounded-[14px] border border-[#dbe4ee] px-3" />
+          </label>
+          {decisionError && <p className="mt-2 text-sm font-bold text-[#b42318]" role="alert">{decisionError}</p>}
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="h-11 rounded-[14px] border px-4 font-bold" onClick={() => setDecision(null)} disabled={deciding}>חזרה</button>
+            <button type="button" className="h-11 rounded-[14px] bg-[#b42318] px-4 font-extrabold text-white disabled:opacity-50" disabled={deciding || !reason.trim()} onClick={() => { void decide(); }}>{deciding ? 'מבצע…' : decision?.action === 'delete' ? 'מחיקת הזמנה' : 'ביטול הזמנה'}</button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
@@ -261,7 +309,7 @@ const StatusBadge: React.FC<{ status: OrderStatus }> = ({ status }) => (
   <span className={cn('inline-flex h-7 items-center rounded-full px-2.5 text-xs font-bold', STATUS_TONE[status])}>{ORDER_STATUS_LABEL[status]}</span>
 );
 
-const OrderRow: React.FC<{ order: PersistedOrder; selected: boolean; onSelect: () => void }> = ({ order, selected, onSelect }) => {
+const OrderRow: React.FC<{ order: PersistedOrder; selected: boolean; onSelect: () => void; onEdit?: () => void; onCancel?: () => void; onDelete?: () => void }> = ({ order, selected, onSelect, onEdit, onCancel, onDelete }) => {
   const totals = orderTotals(order.lines);
   const received = order.lines.reduce((sum, line) => sum + line.receivedQty, 0);
   return (
@@ -275,13 +323,25 @@ const OrderRow: React.FC<{ order: PersistedOrder; selected: boolean; onSelect: (
       <td className="px-3 py-2.5">{Math.max(0, totals.units - received)}</td>
       <td className="px-3 py-2.5">{showDate(order.expectedOn)}</td>
       <td className="px-3 py-2.5">
-        <button type="button" className={`inline-flex h-8 items-center gap-1 rounded-full border border-[#d7dee7] bg-white px-3 text-xs font-bold ${iconInk}`} onClick={onSelect}><ClipboardList className="h-3.5 w-3.5" aria-hidden />פירוט</button>
+        <span className="inline-flex items-center gap-1">
+          <button type="button" className={`inline-flex h-8 items-center gap-1 rounded-full border border-[#d7dee7] bg-white px-3 text-xs font-bold ${iconInk}`} onClick={onSelect}><ClipboardList className="h-3.5 w-3.5" aria-hidden />פירוט</button>
+          {(onEdit || onCancel || onDelete) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger className={`inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#d7dee7] bg-white ${iconInk}`} aria-label="פעולות הזמנה"><MoreHorizontal className="h-4 w-4" /></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {onEdit && <DropdownMenuItem onClick={onEdit}>עריכת הזמנה</DropdownMenuItem>}
+                {onCancel && <DropdownMenuItem onClick={onCancel}>ביטול הזמנה</DropdownMenuItem>}
+                {onDelete && <DropdownMenuItem onClick={onDelete}>מחיקת הזמנה</DropdownMenuItem>}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </span>
       </td>
     </tr>
   );
 };
 
-const OrderDetail: React.FC<{ order: PersistedOrder; onEdit?: () => void }> = ({ order, onEdit }) => {
+const OrderDetail: React.FC<{ order: PersistedOrder; onEdit?: () => void; onCancel?: () => void; onDelete?: () => void }> = ({ order, onEdit, onCancel, onDelete }) => {
   const totals = orderTotals(order.lines);
   const receivedUnits = order.lines.reduce((sum, line) => sum + line.receivedQty, 0);
   const remainingUnits = Math.max(0, totals.units - receivedUnits);
@@ -297,7 +357,9 @@ const OrderDetail: React.FC<{ order: PersistedOrder; onEdit?: () => void }> = ({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={order.status} />
-          {onEdit && <button type="button" onClick={onEdit} className={`h-10 rounded-[14px] border border-[#d7dee7] bg-white px-4 text-sm font-bold ${iconInk}`}>עריכת טיוטה</button>}
+          {onEdit && <button type="button" onClick={onEdit} className={`h-10 rounded-[14px] border border-[#d7dee7] bg-white px-4 text-sm font-bold ${iconInk}`}>עריכת הזמנה</button>}
+          {onCancel && <button type="button" onClick={onCancel} className={`h-10 rounded-[14px] border border-[#d7dee7] bg-white px-4 text-sm font-bold ${iconInk}`}>ביטול הזמנה</button>}
+          {onDelete && <button type="button" onClick={onDelete} className="h-10 rounded-[14px] border border-[#fecaca] bg-white px-4 text-sm font-bold text-[#b42318]">מחיקת הזמנה</button>}
           {canReceive(order.status) && (
             <Link to={`/procurement/receiving?order=${order.id}`} className={`${primaryButton} h-10 px-4 text-sm`}><Package className="h-4 w-4 text-white" aria-hidden />קליטת ההזמנה</Link>
           )}
