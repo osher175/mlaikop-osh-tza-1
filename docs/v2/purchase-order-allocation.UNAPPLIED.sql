@@ -53,6 +53,52 @@ $$;
 
 REVOKE ALL ON FUNCTION public.purchase_order_batch_key(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
+-- Catalog only. No static reference to a reservation table, so this compiles
+-- on the deployed schema where those tables are absent.
+CREATE OR REPLACE FUNCTION public.purchase_order_reservation_state()
+RETURNS text
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $reservation_state$
+BEGIN
+  IF to_regclass('public.inventory_reservations') IS NULL
+     AND to_regclass('public.inventory_reservation_operations') IS NULL THEN
+    RETURN 'absent';
+  END IF;
+  IF to_regclass('public.inventory_reservations') IS NOT NULL
+     AND (
+       SELECT count(*) FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'inventory_reservations'
+         AND (
+           (column_name = 'business_id' AND data_type = 'uuid')
+           OR (column_name = 'product_id' AND data_type = 'uuid')
+           OR (column_name = 'remaining_quantity' AND data_type = 'integer')
+         )
+     ) = 3 THEN
+    RETURN 'ready';
+  END IF;
+  RETURN 'incomplete';
+END;
+$reservation_state$;
+
+CREATE OR REPLACE FUNCTION public.purchase_order_reserved_quantity(p_business_id uuid, p_product_id uuid)
+RETURNS integer
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $reserved_quantity$
+DECLARE
+  v_state text := public.purchase_order_reservation_state();
+  v_reserved integer;
+BEGIN
+  IF v_state = 'absent' THEN
+    RETURN NULL;
+  END IF;
+  IF v_state IS DISTINCT FROM 'ready' THEN
+    RAISE EXCEPTION 'reservation infrastructure is incomplete';
+  END IF;
+  EXECUTE 'SELECT coalesce(sum(remaining_quantity), 0)::int FROM public.inventory_reservations WHERE business_id = $1 AND product_id = $2 AND remaining_quantity > 0'
+    INTO v_reserved
+    USING p_business_id, p_product_id;
+  RETURN coalesce(v_reserved, 0);
+END;
+$reserved_quantity$;
+
 CREATE OR REPLACE FUNCTION public.save_purchase_order_batch(
   p_business_id uuid,
   p_idempotency_key uuid,
@@ -196,6 +242,7 @@ DECLARE
   v_any_received boolean;
   v_still_open boolean;
   v_new_number text;
+  v_reservation_state text;
 BEGIN
   IF auth.uid() IS NULL
      OR public.is_business_member(p_business_id, auth.uid()) IS DISTINCT FROM true
@@ -258,7 +305,11 @@ BEGIN
       RAISE EXCEPTION 'received line cannot move';
     END IF;
   END LOOP;
-  IF to_regclass('public.inventory_reservations') IS NOT NULL THEN
+  v_reservation_state := public.purchase_order_reservation_state();
+  IF v_reservation_state = 'incomplete' THEN
+    RAISE EXCEPTION 'reservation infrastructure is incomplete';
+  END IF;
+  IF v_reservation_state = 'ready' THEN
     FOR v_product IN
       SELECT DISTINCT pid FROM (
         SELECT product_id AS pid FROM public.purchase_order_lines
@@ -270,8 +321,7 @@ BEGIN
         WHERE NULLIF(line.line_item->>'product_id', '') IS NOT NULL
       ) products
     LOOP
-      EXECUTE 'SELECT coalesce(sum(remaining_quantity), 0)::int FROM public.inventory_reservations WHERE business_id = $1 AND product_id = $2 AND remaining_quantity > 0'
-        INTO v_reserved USING p_business_id, v_product;
+      v_reserved := public.purchase_order_reserved_quantity(p_business_id, v_product);
       SELECT coalesce(quantity, 0) INTO v_physical FROM public.products WHERE id = v_product AND business_id = p_business_id;
       SELECT coalesce(sum(greatest(l.ordered_qty - l.received_qty, 0)), 0) INTO v_incoming
       FROM public.purchase_order_lines l
@@ -415,6 +465,11 @@ DECLARE
   v_version integer;
   v_number text;
   v_last uuid;
+  v_product uuid;
+  v_reserved integer;
+  v_physical integer;
+  v_incoming integer;
+  v_reservation_state text;
 BEGIN
   IF auth.uid() IS NULL
      OR public.is_business_member(p_business_id, auth.uid()) IS DISTINCT FROM true
@@ -431,25 +486,29 @@ BEGIN
   END IF;
   IF v_status = 'completed' THEN RAISE EXCEPTION 'order cannot be edited'; END IF;
   IF v_version IS DISTINCT FROM p_expected_version THEN RAISE EXCEPTION 'version conflict'; END IF;
-  IF to_regclass('public.inventory_reservations') IS NOT NULL THEN
-    IF EXISTS (
-      SELECT 1 FROM public.purchase_order_lines l
+  v_reservation_state := public.purchase_order_reservation_state();
+  IF v_reservation_state = 'incomplete' THEN
+    RAISE EXCEPTION 'reservation infrastructure is incomplete';
+  END IF;
+  IF v_reservation_state = 'ready' THEN
+    FOR v_product IN
+      SELECT DISTINCT l.product_id FROM public.purchase_order_lines l
       WHERE l.purchase_order_id = p_order_id AND l.product_id IS NOT NULL
         AND l.ordered_qty > l.received_qty
         AND v_status IN ('awaiting_receipt', 'partially_received')
-        AND coalesce((SELECT quantity FROM public.products p WHERE p.id = l.product_id), 0)
-          + coalesce((
-              SELECT sum(greatest(ol.ordered_qty - ol.received_qty, 0))
-              FROM public.purchase_order_lines ol
-              JOIN public.purchase_orders o ON o.id = ol.purchase_order_id
-              WHERE ol.business_id = p_business_id AND ol.product_id = l.product_id
-                AND o.status IN ('awaiting_receipt', 'partially_received')
-                AND o.id <> p_order_id
-            ), 0)
-          < coalesce((SELECT sum(remaining_quantity) FROM public.inventory_reservations r WHERE r.business_id = p_business_id AND r.product_id = l.product_id AND r.remaining_quantity > 0), 0)
-    ) THEN
-      RAISE EXCEPTION 'reservation would be invalidated';
-    END IF;
+    LOOP
+      SELECT coalesce(quantity, 0) INTO v_physical
+      FROM public.products WHERE id = v_product AND business_id = p_business_id;
+      SELECT coalesce(sum(greatest(ol.ordered_qty - ol.received_qty, 0)), 0) INTO v_incoming
+      FROM public.purchase_order_lines ol
+      JOIN public.purchase_orders o ON o.id = ol.purchase_order_id
+      WHERE ol.business_id = p_business_id AND ol.product_id = v_product
+        AND o.status IN ('awaiting_receipt', 'partially_received') AND o.id <> p_order_id;
+      v_reserved := public.purchase_order_reserved_quantity(p_business_id, v_product);
+      IF coalesce(v_physical, 0) + coalesce(v_incoming, 0) < coalesce(v_reserved, 0) THEN
+        RAISE EXCEPTION 'reservation would be invalidated';
+      END IF;
+    END LOOP;
   END IF;
   UPDATE public.purchase_orders
   SET status = 'cancelled', close_reason = p_reason, version = version + 1, last_request_key = p_idempotency_key, updated_at = now()
@@ -475,6 +534,11 @@ DECLARE
   v_version integer;
   v_number text;
   v_snapshot jsonb;
+  v_product uuid;
+  v_reserved integer;
+  v_physical integer;
+  v_incoming integer;
+  v_reservation_state text;
 BEGIN
   IF auth.uid() IS NULL
      OR public.is_business_member(p_business_id, auth.uid()) IS DISTINCT FROM true
@@ -509,25 +573,29 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'order has inventory movements';
   END IF;
-  IF to_regclass('public.inventory_reservations') IS NOT NULL THEN
-    IF EXISTS (
-      SELECT 1 FROM public.purchase_order_lines l
+  v_reservation_state := public.purchase_order_reservation_state();
+  IF v_reservation_state = 'incomplete' THEN
+    RAISE EXCEPTION 'reservation infrastructure is incomplete';
+  END IF;
+  IF v_reservation_state = 'ready' THEN
+    FOR v_product IN
+      SELECT DISTINCT l.product_id FROM public.purchase_order_lines l
       WHERE l.purchase_order_id = p_order_id AND l.product_id IS NOT NULL
         AND l.ordered_qty > l.received_qty
         AND v_status IN ('awaiting_receipt', 'partially_received')
-        AND coalesce((SELECT quantity FROM public.products p WHERE p.id = l.product_id), 0)
-          + coalesce((
-              SELECT sum(greatest(ol.ordered_qty - ol.received_qty, 0))
-              FROM public.purchase_order_lines ol
-              JOIN public.purchase_orders o ON o.id = ol.purchase_order_id
-              WHERE ol.business_id = p_business_id AND ol.product_id = l.product_id
-                AND o.status IN ('awaiting_receipt', 'partially_received')
-                AND o.id <> p_order_id
-            ), 0)
-          < coalesce((SELECT sum(remaining_quantity) FROM public.inventory_reservations r WHERE r.business_id = p_business_id AND r.product_id = l.product_id AND r.remaining_quantity > 0), 0)
-    ) THEN
-      RAISE EXCEPTION 'reservation would be invalidated';
-    END IF;
+    LOOP
+      SELECT coalesce(quantity, 0) INTO v_physical
+      FROM public.products WHERE id = v_product AND business_id = p_business_id;
+      SELECT coalesce(sum(greatest(ol.ordered_qty - ol.received_qty, 0)), 0) INTO v_incoming
+      FROM public.purchase_order_lines ol
+      JOIN public.purchase_orders o ON o.id = ol.purchase_order_id
+      WHERE ol.business_id = p_business_id AND ol.product_id = v_product
+        AND o.status IN ('awaiting_receipt', 'partially_received') AND o.id <> p_order_id;
+      v_reserved := public.purchase_order_reserved_quantity(p_business_id, v_product);
+      IF coalesce(v_physical, 0) + coalesce(v_incoming, 0) < coalesce(v_reserved, 0) THEN
+        RAISE EXCEPTION 'reservation would be invalidated';
+      END IF;
+    END LOOP;
   END IF;
   SELECT jsonb_build_object(
     'supplier_id', supplier_id, 'notes', notes, 'expected_on', expected_on, 'order_number', order_number
@@ -549,5 +617,7 @@ REVOKE ALL ON FUNCTION public.cancel_purchase_order(uuid, uuid, integer, uuid, t
 GRANT EXECUTE ON FUNCTION public.cancel_purchase_order(uuid, uuid, integer, uuid, text) TO authenticated;
 REVOKE ALL ON FUNCTION public.delete_purchase_order(uuid, uuid, integer, uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.delete_purchase_order(uuid, uuid, integer, uuid, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.purchase_order_reservation_state() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.purchase_order_reserved_quantity(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 COMMIT;

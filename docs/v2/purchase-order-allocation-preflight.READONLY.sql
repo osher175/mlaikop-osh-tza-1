@@ -59,7 +59,9 @@ functions_present AS (
     ('save_purchase_order_batch(uuid,uuid,boolean,uuid,date,date,text,text,jsonb)', false),
     ('revise_purchase_order(uuid,uuid,integer,uuid,uuid,date,text,text,jsonb)', false),
     ('cancel_purchase_order(uuid,uuid,integer,uuid,text)', false),
-    ('delete_purchase_order(uuid,uuid,integer,uuid,text)', false)
+    ('delete_purchase_order(uuid,uuid,integer,uuid,text)', false),
+    ('purchase_order_reservation_state()', false),
+    ('purchase_order_reserved_quantity(uuid,uuid)', false)
   ) AS expected(signature, should_exist)
 ),
 function_checks AS (
@@ -175,13 +177,14 @@ checks AS (
   SELECT 'order_constraints',
          'Orders reject an unknown status and keep one idempotency key per business.',
          CASE
+           WHEN to_regclass('public.purchase_orders') IS NULL THEN 'FAIL'
            WHEN EXISTS (
              SELECT 1 FROM pg_constraint
-             WHERE conrelid = 'public.purchase_orders'::regclass AND contype = 'c'
+             WHERE conrelid = to_regclass('public.purchase_orders') AND contype = 'c'
                AND pg_get_constraintdef(oid) ILIKE '%awaiting_receipt%'
            ) AND EXISTS (
              SELECT 1 FROM pg_constraint
-             WHERE conrelid = 'public.purchase_orders'::regclass AND contype = 'u'
+             WHERE conrelid = to_regclass('public.purchase_orders') AND contype = 'u'
                AND pg_get_constraintdef(oid) ILIKE '%idempotency_key%'
            ) THEN 'PASS' ELSE 'FAIL'
          END,
@@ -190,13 +193,14 @@ checks AS (
   SELECT 'line_quantity_constraints',
          'Ordered quantity is positive and received quantity cannot exceed it.',
          CASE
+           WHEN to_regclass('public.purchase_order_lines') IS NULL THEN 'FAIL'
            WHEN EXISTS (
              SELECT 1 FROM pg_constraint
-             WHERE conrelid = 'public.purchase_order_lines'::regclass AND contype = 'c'
+             WHERE conrelid = to_regclass('public.purchase_order_lines') AND contype = 'c'
                AND pg_get_constraintdef(oid) ILIKE '%ordered_qty > 0%'
            ) AND EXISTS (
              SELECT 1 FROM pg_constraint
-             WHERE conrelid = 'public.purchase_order_lines'::regclass AND contype = 'c'
+             WHERE conrelid = to_regclass('public.purchase_order_lines') AND contype = 'c'
                AND pg_get_constraintdef(oid) ILIKE '%received_qty <= ordered_qty%'
            ) THEN 'PASS' ELSE 'FAIL'
          END,
@@ -219,19 +223,36 @@ checks AS (
            WHERE table_schema = 'public' AND table_name = 'inventory_actions' AND column_name = 'reference_id'
          )
   UNION ALL
-  SELECT 'reservation_table',
-         'Reservation coverage is checked only when inventory_reservations exists.',
+  SELECT 'reservation_infrastructure',
+         'Reservation coverage is enforced when inventory_reservations has business_id, product_id, and remaining_quantity. Absence is not applicable. A partial reservation schema fails closed.',
          CASE
-           WHEN to_regclass('public.inventory_reservations') IS NULL THEN 'PASS'
-           WHEN EXISTS (
-             SELECT 1 FROM information_schema.columns
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+            AND to_regclass('public.inventory_reservation_operations') IS NULL THEN 'NOT APPLICABLE'
+           WHEN to_regclass('public.inventory_reservations') IS NOT NULL
+            AND (
+              SELECT count(*) FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = 'inventory_reservations'
+                AND (
+                  (column_name = 'business_id' AND data_type = 'uuid')
+                  OR (column_name = 'product_id' AND data_type = 'uuid')
+                  OR (column_name = 'remaining_quantity' AND data_type = 'integer')
+                )
+            ) = 3 THEN 'PASS'
+           ELSE 'FAIL'
+         END,
+         CASE
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+            AND to_regclass('public.inventory_reservation_operations') IS NULL
+             THEN 'neither reservation table is deployed'
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+             THEN 'inventory_reservation_operations exists without inventory_reservations'
+           ELSE (
+             SELECT coalesce(string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_name), 'required columns missing')
+             FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'inventory_reservations'
                AND column_name IN ('business_id', 'product_id', 'remaining_quantity')
-             HAVING count(*) = 3
-           ) THEN 'PASS' ELSE 'FAIL'
-         END,
-         CASE WHEN to_regclass('public.inventory_reservations') IS NULL
-              THEN 'table absent; migration skips the check' ELSE 'required columns present' END
+           )
+         END
   UNION ALL
   SELECT 'supplier_invoice_link',
          'Supplier invoices are not tied to a purchase order id.',
@@ -298,16 +319,7 @@ SELECT jsonb_build_object(
         SELECT count(*) FROM public.inventory_actions a
         WHERE a.reference_meta->>'order_id' = o.id::text
            OR (a.reference_type = 'purchase_order' AND a.reference_id = o.id)
-      ),
-      'reservation_remaining', CASE
-        WHEN to_regclass('public.inventory_reservations') IS NULL THEN NULL
-        ELSE (
-          SELECT coalesce(sum(r.remaining_quantity), 0)
-          FROM public.inventory_reservations r
-          JOIN po4_lines l ON l.product_id = r.product_id AND l.purchase_order_id = o.id
-          WHERE r.business_id = o.business_id AND r.remaining_quantity > 0
-        )
-      END
+      )
     ) ORDER BY o.business_id), '[]'::jsonb)
     FROM po4 o
   ),

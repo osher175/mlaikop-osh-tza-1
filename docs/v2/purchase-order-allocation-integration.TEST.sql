@@ -166,14 +166,10 @@ INSERT INTO public.purchase_order_lines (
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa12', '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', '99999999-9999-9999-9999-999999999992', 'Falken', 'Falken 195/65R15 91V', '195/65R15', 50, 90),
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa13', '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', '99999999-9999-9999-9999-999999999993', 'RoadX', 'RoadX 205/65R15', '205/65R15', 12, 80);
 
-\ir purchase-order-allocation.UNAPPLIED.sql
+-- Production-compatible schema: no reservation tables. The preflight must return JSON.
+\ir purchase-order-allocation-preflight.READONLY.sql
 
-CREATE TABLE public.inventory_reservations (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  business_id uuid NOT NULL,
-  product_id uuid NOT NULL,
-  remaining_quantity integer NOT NULL
-);
+\ir purchase-order-allocation.UNAPPLIED.sql
 
 CREATE TABLE public.gate_result (step text PRIMARY KEY, ok boolean NOT NULL, detail text);
 
@@ -208,8 +204,10 @@ BEGIN
       AND to_regprocedure('public.save_purchase_order_batch(uuid,uuid,boolean,uuid,date,date,text,text,jsonb)') IS NOT NULL
       AND to_regprocedure('public.revise_purchase_order(uuid,uuid,integer,uuid,uuid,date,text,text,jsonb)') IS NOT NULL
       AND to_regprocedure('public.cancel_purchase_order(uuid,uuid,integer,uuid,text)') IS NOT NULL
-      AND to_regprocedure('public.delete_purchase_order(uuid,uuid,integer,uuid,text)') IS NOT NULL,
-    'audit, split columns, and the four functions exist';
+      AND to_regprocedure('public.delete_purchase_order(uuid,uuid,integer,uuid,text)') IS NOT NULL
+      AND to_regprocedure('public.purchase_order_reservation_state()') IS NOT NULL
+      AND public.purchase_order_reservation_state() = 'absent',
+    'audit, split columns, allocation functions, and absent reservation state';
 
   INSERT INTO public.gate_result (step, ok, detail)
   SELECT 'grants',
@@ -221,8 +219,11 @@ BEGIN
       AND NOT has_table_privilege('authenticated', 'public.purchase_orders', 'UPDATE')
       AND NOT has_table_privilege('authenticated', 'public.purchase_orders', 'DELETE')
       AND NOT has_table_privilege('anon', 'public.purchase_orders', 'SELECT')
-      AND NOT has_table_privilege('authenticated', 'public.purchase_order_audit', 'INSERT'),
-    'authenticated may execute and select; anon, service_role, and table writes are closed';
+      AND NOT has_table_privilege('authenticated', 'public.purchase_order_audit', 'INSERT')
+      AND NOT has_function_privilege('authenticated', 'public.purchase_order_reservation_state()', 'EXECUTE')
+      AND NOT has_function_privilege('anon', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
+      AND NOT has_function_privilege('service_role', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE'),
+    'authenticated may execute and select; reservation helpers and table writes stay closed';
 
   BEGIN
     CREATE FUNCTION public.gate_old_compare(p_order_id uuid) RETURNS boolean
@@ -447,6 +448,78 @@ BEGIN
     coalesce(v_err, 'missing')
   );
 
+  INSERT INTO public.purchase_orders (
+    id, business_id, supplier_id, ordering_employee_id, order_number, status, idempotency_key, version, created_by
+  ) VALUES (
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1', '44444444-4444-4444-4444-444444444444',
+    '66666666-6666-6666-6666-666666666666', '88888888-8888-8888-8888-888888888888',
+    'PO-ABS-DEL', 'draft', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeee91', 1,
+    '11111111-1111-1111-1111-111111111111'
+  );
+  INSERT INTO public.purchase_order_lines (
+    id, business_id, purchase_order_id, product_id, brand, model, size_label, ordered_qty, agreed_unit_cost
+  ) VALUES (
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeee11', '44444444-4444-4444-4444-444444444444',
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1', '99999999-9999-9999-9999-999999999993',
+    'RoadX', 'RoadX', '205/65R15', 1, 60
+  );
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.delete_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1', 1,
+      '10000000-0000-0000-0000-0000000000a1', 'absent schema'
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'delete_without_reservations',
+    v_err IS NULL
+      AND public.purchase_order_reservation_state() = 'absent'
+      AND NOT EXISTS (SELECT 1 FROM public.purchase_orders WHERE id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee1')
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999993') = 2,
+    coalesce(v_err, 'deleted while reservation tables are absent')
+  );
+
+  INSERT INTO public.purchase_orders (
+    id, business_id, supplier_id, ordering_employee_id, order_number, status, idempotency_key, version, created_by
+  ) VALUES (
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2', '44444444-4444-4444-4444-444444444444',
+    '66666666-6666-6666-6666-666666666666', '88888888-8888-8888-8888-888888888888',
+    'PO-ABS-CAN', 'awaiting_receipt', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeee92', 1,
+    '11111111-1111-1111-1111-111111111111'
+  );
+  INSERT INTO public.purchase_order_lines (
+    id, business_id, purchase_order_id, product_id, brand, model, size_label, ordered_qty, agreed_unit_cost
+  ) VALUES (
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeee21', '44444444-4444-4444-4444-444444444444',
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2', '99999999-9999-9999-9999-999999999993',
+    'RoadX', 'RoadX', '205/65R15', 1, 60
+  );
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    $sql$SELECT public.cancel_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2', 1,
+      '10000000-0000-0000-0000-0000000000a2', 'absent schema'
+    )::text$sql$
+  );
+  INSERT INTO public.gate_result VALUES (
+    'cancel_without_reservations',
+    v_err IS NULL
+      AND (SELECT status FROM public.purchase_orders WHERE id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee2') = 'cancelled'
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999993') = 2,
+    coalesce(v_err, 'cancelled while reservation tables are absent')
+  );
+
+  CREATE TABLE public.inventory_reservations (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    business_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    remaining_quantity integer NOT NULL
+  );
+  INSERT INTO public.gate_result VALUES (
+    'reservation_ready',
+    public.purchase_order_reservation_state() = 'ready',
+    public.purchase_order_reservation_state()
+  );
   INSERT INTO public.inventory_reservations (business_id, product_id, remaining_quantity)
   VALUES ('44444444-4444-4444-4444-444444444444', '99999999-9999-9999-9999-999999999991', 8);
   SELECT err INTO v_err FROM public.gate_as(
@@ -651,6 +724,58 @@ BEGIN
       ),
     'cancelled order leaves incoming; the untouched local fixture and the open Cooper line remain'
   );
+
+  DROP TABLE public.inventory_reservations;
+  CREATE TABLE public.inventory_reservation_operations (id uuid PRIMARY KEY);
+  SELECT version INTO v_count FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1';
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.revise_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', %s,
+      '10000000-0000-0000-0000-0000000000b1', '88888888-8888-8888-8888-888888888888', NULL, NULL, 'partial operations',
+      jsonb_build_array(jsonb_build_object('supplier_id', '66666666-6666-6666-6666-666666666666', 'lines', jsonb_build_array(
+        jsonb_build_object('line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa11', 'product_id', '99999999-9999-9999-9999-999999999991', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Cooper', 'model', 'Cooper 265/70R17', 'size_label', '265/70R17', 'quantity', 1, 'agreed_unit_cost', 100, 'received_qty', 0),
+        jsonb_build_object('line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa12', 'product_id', '99999999-9999-9999-9999-999999999992', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'Falken', 'model', 'Falken 195/65R15 91V', 'size_label', '195/65R15', 'quantity', 50, 'agreed_unit_cost', 90, 'received_qty', 0),
+        jsonb_build_object('line_id', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa13', 'product_id', '99999999-9999-9999-9999-999999999993', 'supplier_id', '66666666-6666-6666-6666-666666666666', 'brand', 'RoadX', 'model', 'RoadX 205/65R15', 'size_label', '205/65R15', 'quantity', 12, 'agreed_unit_cost', 80, 'received_qty', 0)
+      )))
+    )::text$sql$, v_count)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'operations_without_reservations_fail_closed',
+    v_err = 'reservation infrastructure is incomplete'
+      AND (SELECT version FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = v_count
+      AND (SELECT status FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = 'awaiting_receipt'
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999991') = 4,
+    coalesce(v_err, 'missing')
+  );
+  DROP TABLE public.inventory_reservation_operations;
+
+  CREATE TABLE public.inventory_reservations (
+    id uuid PRIMARY KEY,
+    business_id uuid,
+    product_id uuid
+  );
+  SELECT err INTO v_err FROM public.gate_as(
+    '11111111-1111-1111-1111-111111111111',
+    format($sql$SELECT public.cancel_purchase_order(
+      '44444444-4444-4444-4444-444444444444', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', %s,
+      '10000000-0000-0000-0000-0000000000b2', 'partial columns'
+    )::text$sql$, v_count)
+  );
+  INSERT INTO public.gate_result VALUES (
+    'incomplete_reservation_columns_fail_closed',
+    v_err = 'reservation infrastructure is incomplete'
+      AND public.purchase_order_reservation_state() = 'incomplete'
+      AND (SELECT version FROM public.purchase_orders WHERE id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1') = v_count
+      AND (SELECT quantity FROM public.products WHERE id = '99999999-9999-9999-9999-999999999991') = 4,
+    coalesce(v_err, 'missing')
+  );
+  DROP TABLE public.inventory_reservations;
+  INSERT INTO public.gate_result VALUES (
+    'reservation_absent_again',
+    public.purchase_order_reservation_state() = 'absent',
+    public.purchase_order_reservation_state()
+  );
 END
 $cases$;
 
@@ -662,3 +787,7 @@ BEGIN
   END IF;
 END
 $final$;
+
+-- Migration applied, reservation tables absent.
+\ir purchase-order-allocation-verify.READONLY.sql
+\ir purchase-order-allocation-preflight.READONLY.sql

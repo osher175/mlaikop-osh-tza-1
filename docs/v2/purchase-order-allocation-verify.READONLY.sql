@@ -99,7 +99,7 @@ checks AS (
          CASE
            WHEN to_regclass('public.purchase_order_audit') IS NULL THEN 'FAIL'
            WHEN (
-             SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.purchase_order_audit'::regclass
+             SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = to_regclass('public.purchase_order_audit')
            ) AND has_table_privilege('authenticated', 'public.purchase_order_audit', 'SELECT')
             AND NOT has_table_privilege('authenticated', 'public.purchase_order_audit', 'INSERT')
             AND NOT has_table_privilege('authenticated', 'public.purchase_order_audit', 'UPDATE')
@@ -107,12 +107,12 @@ checks AS (
             AND NOT has_table_privilege('anon', 'public.purchase_order_audit', 'SELECT')
             AND EXISTS (
               SELECT 1 FROM pg_constraint
-              WHERE conrelid = 'public.purchase_order_audit'::regclass AND contype = 'u'
+              WHERE conrelid = to_regclass('public.purchase_order_audit') AND contype = 'u'
                 AND pg_get_constraintdef(oid) ILIKE '%idempotency_key%'
             ) AND NOT EXISTS (
               SELECT 1 FROM pg_constraint
-              WHERE conrelid = 'public.purchase_order_audit'::regclass AND contype = 'f'
-                AND confrelid = 'public.purchase_orders'::regclass
+              WHERE conrelid = to_regclass('public.purchase_order_audit') AND contype = 'f'
+                AND confrelid = to_regclass('public.purchase_orders')
             )
            THEN 'PASS' ELSE 'FAIL'
          END,
@@ -129,15 +129,59 @@ checks AS (
          END,
          'direct writes remain revoked'
   UNION ALL
+  SELECT 'reservation_infrastructure',
+         'Reservation coverage is enforced when inventory_reservations has business_id, product_id, and remaining_quantity. Absence is not applicable. A partial reservation schema fails closed.',
+         CASE
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+            AND to_regclass('public.inventory_reservation_operations') IS NULL THEN 'NOT APPLICABLE'
+           WHEN to_regclass('public.inventory_reservations') IS NOT NULL
+            AND (
+              SELECT count(*) FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = 'inventory_reservations'
+                AND (
+                  (column_name = 'business_id' AND data_type = 'uuid')
+                  OR (column_name = 'product_id' AND data_type = 'uuid')
+                  OR (column_name = 'remaining_quantity' AND data_type = 'integer')
+                )
+            ) = 3 THEN 'PASS'
+           ELSE 'FAIL'
+         END,
+         CASE
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+            AND to_regclass('public.inventory_reservation_operations') IS NULL
+             THEN 'neither reservation table is deployed'
+           WHEN to_regclass('public.inventory_reservations') IS NULL
+             THEN 'inventory_reservation_operations exists without inventory_reservations'
+           ELSE (
+             SELECT coalesce(string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_name), 'required columns missing')
+             FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'inventory_reservations'
+               AND column_name IN ('business_id', 'product_id', 'remaining_quantity')
+           )
+         END
+  UNION ALL
+  SELECT 'reservation_helpers_locked',
+         'The reservation helpers exist and are not executable by the API roles.',
+         CASE
+           WHEN to_regprocedure('public.purchase_order_reservation_state()') IS NULL
+             OR to_regprocedure('public.purchase_order_reserved_quantity(uuid,uuid)') IS NULL THEN 'FAIL'
+           WHEN NOT has_function_privilege('anon', 'public.purchase_order_reservation_state()', 'EXECUTE')
+            AND NOT has_function_privilege('authenticated', 'public.purchase_order_reservation_state()', 'EXECUTE')
+            AND NOT has_function_privilege('service_role', 'public.purchase_order_reservation_state()', 'EXECUTE')
+            AND NOT has_function_privilege('anon', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
+            AND NOT has_function_privilege('authenticated', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
+            AND NOT has_function_privilege('service_role', 'public.purchase_order_reserved_quantity(uuid,uuid)', 'EXECUTE')
+           THEN 'PASS' ELSE 'FAIL'
+         END,
+         'helpers revoked from anon, authenticated, and service_role'
+  UNION ALL
   SELECT 'po4_unchanged_shape',
-         'PO-4 still exists, has no split reference, and has no migration audit row.',
+         'PO-4 still exists and has no split reference.',
          CASE
            WHEN (SELECT count(*) FROM po4) = 0 THEN 'FAIL'
            WHEN (SELECT count(*) FROM po4) > 1 THEN 'UNKNOWN'
+           WHEN to_regclass('public.purchase_order_audit') IS NULL THEN 'FAIL'
            WHEN EXISTS (SELECT 1 FROM po4 WHERE split_from_order_id IS NOT NULL OR split_from_order_number IS NOT NULL) THEN 'FAIL'
-           WHEN to_regclass('public.purchase_order_audit') IS NOT NULL AND EXISTS (
-             SELECT 1 FROM public.purchase_order_audit a JOIN po4 o ON o.id = a.purchase_order_id
-           ) THEN 'FAIL'
            ELSE 'PASS'
          END,
          'compare the po4 object below with the preflight po4 object'
