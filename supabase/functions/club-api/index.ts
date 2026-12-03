@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
       loadStock: async (businessId): Promise<StockSourceRow[]> => {
         const { data, error } = await admin
           .from("products")
-          .select("id, name, image, quantity, updated_at, brand_id, brands:brand_id(id,name)")
+          .select("id, name, image, quantity, updated_at, brand_id, brands:brand_id(id,name), archived_at")
           .eq("business_id", businessId);
         if (error) throw new ClubSourceError("stock_unavailable");
         return (data ?? []).map((row) => {
@@ -88,6 +88,7 @@ Deno.serve(async (req) => {
             image: row.image,
             quantity: row.quantity,
             updatedAt: row.updated_at,
+            archivedAt: row.archived_at,
           };
         });
       },

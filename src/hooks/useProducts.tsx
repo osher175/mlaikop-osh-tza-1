@@ -59,6 +59,7 @@ export const useProducts = () => {
           product_thresholds(low_stock_threshold)
         `)
         .eq('business_id', businessContext.business_id)
+        .is('archived_at', null)
         .order('created_at', { ascending: false });
       
       if (error) {
@@ -219,10 +220,7 @@ export const useProducts = () => {
     mutationFn: async (productId: string) => {
       if (!user?.id) throw new Error('User not authenticated');
       
-      const { error } = await supabase
-        .from('products')
-        .delete()
-        .eq('id', productId);
+      const { error } = await supabase.rpc('archive_product', { p_product_id: productId });
       
       if (error) {
         console.error('Error deleting product:', error);
@@ -236,8 +234,8 @@ export const useProducts = () => {
       queryClient.invalidateQueries({ queryKey: ['recent-activity'] });
       queryClient.invalidateQueries({ queryKey: ['bi-analytics'] });
       toast({
-        title: "מוצר נמחק בהצלחה",
-        description: "המוצר הוסר מהמערכת",
+        title: "המוצר הועבר לארכיון",
+        description: "המוצר יצא מהמלאי הפעיל. הכמות הרשומה והיסטוריית התנועות נשמרות",
       });
     },
     onError: (error: any) => {

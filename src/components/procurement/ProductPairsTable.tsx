@@ -31,6 +31,7 @@ export const ProductPairsTable: React.FC = () => {
         .from('products')
         .select('id, name')
         .eq('business_id', businessId)
+        .is('archived_at', null)
         .ilike('name', `%${searchTerm}%`)
         .limit(10);
       if (error) throw error;

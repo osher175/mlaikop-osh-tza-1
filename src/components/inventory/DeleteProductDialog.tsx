@@ -42,16 +42,17 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
     if (!canWrite) { blockedClick(); return; }
 
     try {
-      const { error } = await supabase
-        .from('products')
-        .delete()
-        .eq('id', product.id);
+      const { error } = await supabase.rpc('archive_product', {
+        p_product_id: product.id,
+      });
 
       if (error) throw error;
 
       toast({
-        title: "מוצר נמחק בהצלחה",
-        description: `המוצר "${product.name}" הוסר מהמערכת`,
+        title: "המוצר הועבר לארכיון",
+        description: product.quantity > 0
+          ? `המוצר "${product.name}" יצא מהמלאי הפעיל. ${product.quantity} יחידות נשארות רשומות על הכרטיס ואינן נמחקות.`
+          : `המוצר "${product.name}" יצא מהמלאי הפעיל. היסטוריית התנועות נשמרת.`,
       });
 
       onProductDeleted();
@@ -72,8 +73,8 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
         <AlertDialogHeader>
           <AlertDialogTitle>האם אתה בטוח?</AlertDialogTitle>
           <AlertDialogDescription>
-            פעולה זו תמחק את המוצר "{product?.name}" לצמיתות מהמערכת.
-            לא ניתן לבטל פעולה זו.
+            המוצר "{product?.name}" יועבר לארכיון ולא יוצג במלאי הפעיל.
+            היסטוריית התנועות נשמרת. כמות רשומה נשארת על הכרטיס ואינה נמחקת אוטומטית.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -84,7 +85,7 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
             title={!canWrite ? tooltipMessage : undefined}
             className="bg-red-600 hover:bg-red-700 disabled:opacity-50"
           >
-            מחק מוצר
+            העבר לארכיון
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

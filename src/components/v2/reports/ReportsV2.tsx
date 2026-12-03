@@ -146,7 +146,7 @@ export const ReportsV2: React.FC = () => {
     enabled: !!activeBusinessId && productSearch.trim().length >= 2,
     queryFn: async () => {
       const term = productSearch.trim().replace(/%/g, '');
-      const { data, error } = await supabase.from('products').select('id, name').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(15);
+      const { data, error } = await supabase.from('products').select('id, name').eq('business_id', activeBusinessId!).is('archived_at', null).ilike('name', `%${term}%`).limit(15);
       if (error) throw error;
       return data ?? [];
     },

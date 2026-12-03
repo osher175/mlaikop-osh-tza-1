@@ -101,7 +101,7 @@ export const InventoryV2: React.FC = () => {
     queryKey: ['v2-inventory-available', businessId, debounced, page],
     enabled: !!businessId && hideOutOfStock,
     queryFn: async () => {
-      let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).gt('quantity', 0);
+      let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).is('archived_at', null).gt('quantity', 0);
       const term = debounced.replace(/[%_,]/g, '').trim();
       if (term) query = query.or(`name.ilike.%${term}%,barcode.ilike.%${term}%,location.ilike.%${term}%`);
       const from = (page - 1) * PAGE_SIZE;

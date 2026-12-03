@@ -35,6 +35,7 @@ export interface StockSourceRow {
   image: string | null;
   quantity: number | null;
   updatedAt: string | null;
+  archivedAt?: string | null;
 }
 
 export interface InStockProduct {
@@ -119,7 +120,7 @@ export function pageLimit(raw: string | null): number {
 
 export function selectInStock(rows: StockSourceRow[]): InStockProduct[] {
   return rows
-    .filter((row) => row.id && row.name && Number.isInteger(row.quantity) && (row.quantity as number) > 0)
+    .filter((row) => row.id && row.name && !row.archivedAt && Number.isInteger(row.quantity) && (row.quantity as number) > 0)
     .map((row) => ({
       product_id: row.id,
       name: row.name as string,

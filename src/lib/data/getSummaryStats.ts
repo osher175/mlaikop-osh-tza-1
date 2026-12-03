@@ -16,13 +16,15 @@ export const useSummaryStats = () => {
       const { count: totalProducts } = await supabase
         .from('products')
         .select('*', { count: 'exact', head: true })
-        .eq('business_id', business.id);
+        .eq('business_id', business.id)
+        .is('archived_at', null);
 
       // Get products currently in stock (quantity > 0)
       const { count: inStockCount } = await supabase
         .from('products')
         .select('*', { count: 'exact', head: true })
         .eq('business_id', business.id)
+        .is('archived_at', null)
         .gt('quantity', 0);
 
       // Get out of stock products (quantity <= 0)
@@ -30,6 +32,7 @@ export const useSummaryStats = () => {
         .from('products')
         .select('*', { count: 'exact', head: true })
         .eq('business_id', business.id)
+        .is('archived_at', null)
         .lte('quantity', 0);
 
       // Get notification settings for thresholds
@@ -46,6 +49,7 @@ export const useSummaryStats = () => {
         .from('products')
         .select('*', { count: 'exact', head: true })
         .eq('business_id', business.id)
+        .is('archived_at', null)
         .gt('quantity', 0)
         .lte('quantity', threshold);
 

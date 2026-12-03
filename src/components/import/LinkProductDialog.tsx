@@ -62,6 +62,7 @@ export const LinkProductDialog: React.FC<LinkProductDialogProps> = ({
         .from('products')
         .select('id, name, barcode, quantity')
         .eq('business_id', businessId!)
+        .is('archived_at', null)
         .order('name')
         .limit(25);
       if (term.trim()) q = q.ilike('name', `%${term.trim()}%`);

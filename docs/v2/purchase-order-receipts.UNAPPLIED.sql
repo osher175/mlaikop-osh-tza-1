@@ -401,9 +401,6 @@ BEGIN
       ELSE v_new_cost := ((coalesce(v_before, 0) * coalesce(v_cost, 0)) + (v_qty * v_actual)) / (coalesce(v_before, 0) + v_qty);
       END IF;
     END IF;
-    UPDATE public.products
-    SET quantity = coalesce(quantity, 0) + v_qty, cost = v_new_cost, updated_at = now()
-    WHERE id = v_product AND business_id = p_business_id;
     INSERT INTO public.inventory_actions (
       business_id, user_id, product_id, action_type, quantity_changed, currency, purchase_unit_ils, purchase_total_ils,
       supplier_id, notes, timestamp, source, reference_type, reference_id, is_reversal, reference_meta
@@ -413,6 +410,15 @@ BEGIN
       'purchase_receipt', 'purchase_receipt', v_receipt_line, false,
       jsonb_build_object('stock_before', coalesce(v_before, 0), 'stock_after', coalesce(v_before, 0) + v_qty, 'order_id', p_order_id, 'receiving_employee_id', p_receiving_employee_id)
     );
+    PERFORM set_config('mlaiko.cost_source', 'purchase_receipt', true);
+    PERFORM set_config('mlaiko.cost_reference_type', 'purchase_receipt', true);
+    PERFORM set_config('mlaiko.cost_reference_id', v_receipt_line::text, true);
+    UPDATE public.products
+    SET quantity = coalesce(quantity, 0) + v_qty, cost = v_new_cost, updated_at = now()
+    WHERE id = v_product AND business_id = p_business_id;
+    PERFORM set_config('mlaiko.cost_source', '', true);
+    PERFORM set_config('mlaiko.cost_reference_type', '', true);
+    PERFORM set_config('mlaiko.cost_reference_id', '', true);
     INSERT INTO public.inventory_lots (
       business_id, product_id, received_at, original_quantity, remaining_quantity, unit_cost_ils, supplier_id,
       source_type, receipt_reference_type, receipt_reference_id

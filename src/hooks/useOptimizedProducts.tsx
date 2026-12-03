@@ -50,7 +50,8 @@ export const useOptimizedProducts = (searchTerm = '', limit = 50) => {
           product_categories!inner(name),
           suppliers!supplier_id(name)
         `)
-        .eq('business_id', business.id);
+        .eq('business_id', business.id)
+        .is('archived_at', null);
 
       // Add search filter if provided
       if (searchTerm) {

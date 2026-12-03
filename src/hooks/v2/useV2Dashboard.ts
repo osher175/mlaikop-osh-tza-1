@@ -75,7 +75,7 @@ export const useDashboardStock = (enabled: boolean) => {
       for (let offset = 0; ; offset += PAGE) {
         const { data, error } = await supabase
           .from('products').select('id, name, quantity, image')
-          .eq('business_id', activeBusinessId!).order('id').range(offset, offset + PAGE - 1);
+          .eq('business_id', activeBusinessId!).is('archived_at', null).order('id').range(offset, offset + PAGE - 1);
         if (error) throw error;
         products.push(...(data ?? []));
         if (!data || data.length < PAGE) break;

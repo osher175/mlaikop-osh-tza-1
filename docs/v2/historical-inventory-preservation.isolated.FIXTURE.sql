@@ -1,0 +1,197 @@
+-- Disposable schema for the HI.1 migration. Never run this against production.
+SET check_function_bodies = off;
+
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE OR REPLACE FUNCTION auth.uid()
+RETURNS uuid
+LANGUAGE sql
+STABLE
+AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+
+DO $$ BEGIN
+  CREATE TYPE public.user_role AS ENUM ('admin', 'member');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE public.businesses (
+  id uuid PRIMARY KEY,
+  owner_id uuid
+);
+
+CREATE TABLE public.user_businesses (
+  user_id uuid,
+  business_id uuid
+);
+
+CREATE TABLE public.brands (
+  id uuid PRIMARY KEY,
+  name text
+);
+
+CREATE TABLE public.product_categories (
+  id uuid PRIMARY KEY,
+  name text
+);
+
+CREATE TABLE public.suppliers (
+  id uuid PRIMARY KEY,
+  name text
+);
+
+CREATE TABLE public.products (
+  id uuid PRIMARY KEY,
+  business_id uuid NOT NULL REFERENCES public.businesses(id),
+  name text NOT NULL,
+  barcode text,
+  brand_id uuid,
+  product_category_id uuid,
+  supplier_id uuid,
+  quantity integer NOT NULL DEFAULT 0,
+  cost numeric,
+  price numeric,
+  location text,
+  created_by uuid,
+  created_at timestamptz DEFAULT now(),
+  updated_at timestamptz
+);
+
+CREATE TABLE public.inventory_actions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id uuid NOT NULL,
+  user_id uuid,
+  product_id uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  action_type text NOT NULL,
+  quantity_changed integer NOT NULL,
+  currency text DEFAULT 'ILS',
+  sale_total_ils numeric,
+  sale_unit_ils numeric,
+  list_unit_ils numeric,
+  discount_ils numeric,
+  discount_percent numeric,
+  cost_snapshot_ils numeric,
+  purchase_unit_ils numeric,
+  purchase_total_ils numeric,
+  supplier_id uuid,
+  notes text,
+  timestamp timestamptz DEFAULT now(),
+  source text,
+  reference_type text,
+  reference_id uuid,
+  reference_meta jsonb,
+  is_reversal boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE public.product_thresholds (
+  product_id uuid,
+  business_id uuid,
+  low_stock_threshold integer
+);
+
+CREATE TABLE public.audit_logs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid,
+  action_type text NOT NULL,
+  target_type text,
+  target_id uuid,
+  business_id uuid,
+  details jsonb,
+  ip_address inet,
+  user_agent text,
+  timestamp timestamptz NOT NULL DEFAULT now(),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION public.log_audit_event(
+  p_action_type text,
+  p_target_type text DEFAULT NULL,
+  p_target_id uuid DEFAULT NULL,
+  p_business_id uuid DEFAULT NULL,
+  p_details jsonb DEFAULT NULL,
+  p_ip_address inet DEFAULT NULL,
+  p_user_agent text DEFAULT NULL
+) RETURNS uuid
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  log_id uuid;
+BEGIN
+  INSERT INTO public.audit_logs (user_id, action_type, target_type, target_id, business_id, details, ip_address, user_agent)
+  VALUES (auth.uid(), p_action_type, p_target_type, p_target_id, p_business_id, p_details, p_ip_address, p_user_agent)
+  RETURNING id INTO log_id;
+  RETURN log_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_business_member(p_business_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.user_businesses ub
+    WHERE ub.business_id = p_business_id AND ub.user_id = p_user_id
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_active_business_actor(p_business_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT public.is_business_member(p_business_id, p_user_id);
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_business_write(p_business_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT public.is_business_member(p_business_id, auth.uid());
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_access_business_analytics(p_business_id uuid, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT public.is_business_member(p_business_id, p_user_id);
+$$;
+
+CREATE OR REPLACE FUNCTION public.has_role_or_higher(p_role public.user_role, p_user_id uuid)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$ SELECT false $$;
+
+INSERT INTO public.businesses (id) VALUES
+  ('10000000-0000-0000-0000-000000000001'),
+  ('20000000-0000-0000-0000-000000000002');
+
+INSERT INTO public.user_businesses (user_id, business_id) VALUES
+  ('11000000-0000-0000-0000-000000000011', '10000000-0000-0000-0000-000000000001'),
+  ('22000000-0000-0000-0000-000000000022', '20000000-0000-0000-0000-000000000002');
+
+INSERT INTO public.brands (id, name) VALUES ('31000000-0000-0000-0000-000000000031', 'Brand A');
+INSERT INTO public.product_categories (id, name) VALUES ('32000000-0000-0000-0000-000000000032', 'Category A');
+INSERT INTO public.suppliers (id, name) VALUES ('33000000-0000-0000-0000-000000000033', 'Supplier A');
+
+INSERT INTO public.products (
+  id, business_id, name, barcode, brand_id, product_category_id, supplier_id, quantity, cost, price, created_by
+) VALUES (
+  '40000000-0000-0000-0000-000000000040',
+  '10000000-0000-0000-0000-000000000001',
+  'Active tire', 'ABC', '31000000-0000-0000-0000-000000000031',
+  '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
+  4, 10, 40, '11000000-0000-0000-0000-000000000011'
+);
+
+INSERT INTO public.inventory_actions (
+  id, business_id, user_id, product_id, action_type, quantity_changed, notes
+) VALUES (
+  '50000000-0000-0000-0000-000000000050',
+  '10000000-0000-0000-0000-000000000001',
+  '11000000-0000-0000-0000-000000000011',
+  '40000000-0000-0000-0000-000000000040',
+  'add', 4, 'opening'
+);
+
+DO $$ BEGIN
+  CREATE ROLE anon NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  CREATE ROLE authenticated NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;

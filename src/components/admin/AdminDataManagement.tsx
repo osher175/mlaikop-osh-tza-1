@@ -27,14 +27,18 @@ export const AdminDataManagement: React.FC = () => {
           if (notificationsError) throw notificationsError;
           break;
           
-        case 'test_data':
-          // Reset test/demo data
-          const { error: testDataError } = await supabase
+        case 'test_data': {
+          const { data: demoProducts, error: testDataError } = await supabase
             .from('products')
-            .delete()
+            .select('id')
             .like('name', '%דמו%');
           if (testDataError) throw testDataError;
+          for (const demo of demoProducts ?? []) {
+            const { error: archiveError } = await supabase.rpc('archive_product', { p_product_id: demo.id });
+            if (archiveError) throw archiveError;
+          }
           break;
+        }
           
         case 'user_sessions':
           // This would typically involve auth management

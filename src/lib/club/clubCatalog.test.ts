@@ -128,6 +128,7 @@ const stockPage = await ask("/in-stock", {
     stock({ id: "zero", quantity: 0 }),
     stock({ id: "missing", quantity: null }),
     stock({ id: "negative", quantity: -1 }),
+    stock({ id: "archived", quantity: 4, archivedAt: "2026-01-01T00:00:00.000Z" }),
   ],
 }, "business_id=business-b");
 assert.equal(stockPage.status, 200);

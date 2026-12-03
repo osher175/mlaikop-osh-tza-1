@@ -102,6 +102,7 @@ export const CreateImportWizard: React.FC<Props> = ({ open, onOpenChange }) => {
       .from('products')
       .select('id', { count: 'exact', head: true })
       .eq('business_id', activeBusinessId)
+      .is('archived_at', null)
       .then(({ count, error }) => {
         if (cancelled) return;
         setCatalogNote(catalogMessage(error ? null : count ?? 0, !!error));
@@ -592,6 +593,7 @@ async function searchCatalog(businessId: string, supplierId: string, term: strin
     .from('products')
     .select('id, name, brand_id, brands(name)')
     .eq('business_id', businessId)
+    .is('archived_at', null)
     .ilike('name', `%${term.replace(/[%_,]/g, ' ')}%`)
     .limit(12);
   if (error) throw error;

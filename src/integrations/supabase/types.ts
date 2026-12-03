@@ -1689,6 +1689,8 @@ export type Database = {
           product_id: string
           purchase_total_ils: number | null
           purchase_unit_ils: number | null
+          quantity_after: number | null
+          quantity_before: number | null
           quantity_changed: number
           reference_id: string | null
           reference_meta: Json | null
@@ -1723,6 +1725,8 @@ export type Database = {
           product_id: string
           purchase_total_ils?: number | null
           purchase_unit_ils?: number | null
+          quantity_after?: number | null
+          quantity_before?: number | null
           quantity_changed: number
           reference_id?: string | null
           reference_meta?: Json | null
@@ -1752,6 +1756,8 @@ export type Database = {
           product_id?: string
           purchase_total_ils?: number | null
           purchase_unit_ils?: number | null
+          quantity_after?: number | null
+          quantity_before?: number | null
           quantity_changed?: number
           reference_id?: string | null
           reference_meta?: Json | null
@@ -2727,6 +2733,9 @@ export type Database = {
       products: {
         Row: {
           alert_dismissed: boolean
+          archive_reason: string | null
+          archived_at: string | null
+          archived_by: string | null
           barcode: string | null
           brand_id: string | null
           business_id: string
@@ -2748,6 +2757,9 @@ export type Database = {
         }
         Insert: {
           alert_dismissed?: boolean
+          archive_reason?: string | null
+          archived_at?: string | null
+          archived_by?: string | null
           barcode?: string | null
           brand_id?: string | null
           business_id: string
@@ -2769,6 +2781,9 @@ export type Database = {
         }
         Update: {
           alert_dismissed?: boolean
+          archive_reason?: string | null
+          archived_at?: string | null
+          archived_by?: string | null
           barcode?: string | null
           brand_id?: string | null
           business_id?: string
@@ -4810,6 +4825,10 @@ export type Database = {
       }
     }
     Functions: {
+      archive_product: {
+        Args: { p_product_id: string; p_reason?: string }
+        Returns: Json
+      }
       bi_analytics_yearly: {
         Args: { p_business_id: string; p_year: number }
         Returns: Json

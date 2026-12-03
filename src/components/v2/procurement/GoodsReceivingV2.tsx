@@ -165,7 +165,7 @@ const OpenReceiving: React.FC = () => {
     enabled: !!activeBusinessId && !!searchLineId && search.trim().length >= 2,
     queryFn: async () => {
       const term = search.trim().replace(/%/g, '');
-      const { data, error } = await supabase.from('products').select('id, name, barcode').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(12);
+      const { data, error } = await supabase.from('products').select('id, name, barcode').eq('business_id', activeBusinessId!).is('archived_at', null).ilike('name', `%${term}%`).limit(12);
       if (error) throw error;
       return data ?? [];
     },

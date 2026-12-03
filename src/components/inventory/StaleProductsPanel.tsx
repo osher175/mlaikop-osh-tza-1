@@ -32,6 +32,7 @@ export const StaleProductsPanel: React.FC = () => {
           suppliers!supplier_id(name)
         `)
         .eq('business_id', businessContext.business_id)
+        .is('archived_at', null)
         .lt('quantity', 10) // Show products with low quantity as "stale"
         .order('updated_at', { ascending: true })
         .limit(10);

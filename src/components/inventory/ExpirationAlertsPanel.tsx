@@ -29,6 +29,7 @@ export const ExpirationAlertsPanel: React.FC = () => {
         .from('products')
         .select('*')
         .eq('business_id', businessContext.business_id)
+        .is('archived_at', null)
         .eq('alert_dismissed', false)
         .not('expiration_date', 'is', null)
         .lte('expiration_date', sevenDaysFromNow.toISOString().split('T')[0])
