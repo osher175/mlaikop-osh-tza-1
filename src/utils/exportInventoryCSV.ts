@@ -21,12 +21,7 @@ interface SupplierMap {
   [key: string]: string;
 }
 
-export const exportInventoryToCSV = async (
-  products: ProductForExport[],
-  supplierMap?: SupplierMap
-): Promise<void> => {
-  // Loaded on demand so the ~400kB xlsx library stays out of the initial bundle
-  const XLSX = await import('xlsx');
+const sheetRows = (products: ProductForExport[], supplierMap?: SupplierMap) => {
   // Hebrew headers
   const headers = [
     'שם מוצר',
@@ -47,8 +42,8 @@ export const exportInventoryToCSV = async (
     
     // Get supplier name from joined data or map
     let supplierName = '';
-    if ((product as any).suppliers?.name) {
-      supplierName = (product as any).suppliers.name;
+    if (product.suppliers?.name) {
+      supplierName = product.suppliers.name;
     } else if (product.supplier_id && supplierMap?.[product.supplier_id]) {
       supplierName = supplierMap[product.supplier_id];
     }
@@ -77,8 +72,15 @@ export const exportInventoryToCSV = async (
     ];
   });
 
-  // Combine headers and rows
-  const data = [headers, ...rows];
+  return [headers, ...rows];
+};
+
+export const inventoryWorkbookBytes = async (
+  products: ProductForExport[],
+  supplierMap?: SupplierMap
+): Promise<Uint8Array> => {
+  const XLSX = await import('xlsx');
+  const data = sheetRows(products, supplierMap);
 
   // Create worksheet from array of arrays
   const ws = XLSX.utils.aoa_to_sheet(data);
@@ -103,14 +105,27 @@ export const exportInventoryToCSV = async (
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'מלאי');
 
-  // Generate filename with timestamp
+  return XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as Uint8Array;
+};
+
+export const exportInventoryToCSV = async (
+  products: ProductForExport[],
+  supplierMap?: SupplierMap
+): Promise<void> => {
+  const bytes = await inventoryWorkbookBytes(products, supplierMap);
   const now = new Date();
   const timestamp = now.toISOString()
     .replace('T', '_')
     .replace(/:/g, '-')
     .slice(0, 16); // YYYY-MM-DD_HH-mm
   const filename = `inventory_snapshot_${timestamp}.xlsx`;
-
-  // Write and download file
-  XLSX.writeFile(wb, filename);
+  const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 };

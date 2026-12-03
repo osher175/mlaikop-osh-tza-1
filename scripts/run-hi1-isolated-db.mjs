@@ -109,6 +109,19 @@ if (!mismatchOk || matched.status !== 0) {
   console.log(matched.stderr);
   process.exit(1);
 }
+
+const beforeMigration = `${database}_before_archive`;
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${beforeMigration}`]);
+run(['-d', 'postgres', '-c', `CREATE DATABASE ${beforeMigration}`]);
+run(['-d', beforeMigration, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
+const missingColumn = run(['-d', beforeMigration, '-c', `SELECT id, name, barcode, brand_id, archived_at, archive_reason, quantity
+  FROM public.products WHERE archived_at IS NOT NULL LIMIT 50`]);
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${beforeMigration}`]);
+if (missingColumn.status === 0 || !`${missingColumn.stderr}`.includes('archived_at')) {
+  console.log(missingColumn.stdout);
+  console.log(missingColumn.stderr);
+  process.exit(1);
+}
 console.log('HI.1 isolated database: PASS');
 
 function psqlSql(db, sql) {

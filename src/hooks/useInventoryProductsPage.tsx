@@ -17,7 +17,10 @@ interface PageResult {
   total: number;
 }
 
-const EXPORT_BATCH = 1000;
+// The inventory screen already loads this page size successfully. A single
+// 1,000-row response includes every product column, including image, and is
+// the export request that fails while the visible page keeps working.
+const EXPORT_BATCH = 20;
 
 export const fetchInventoryPage = async (
   businessId: string,
@@ -127,8 +130,8 @@ export const fetchAllMatchingProducts = async (
   const all: InventoryProduct[] = [];
   let offset = 0;
 
-  // Hard safety ceiling: 100 batches = 100,000 products
-  for (let i = 0; i < 100; i++) {
+  // Same ceiling as the previous 1,000-row batches: 100,000 products.
+  for (let i = 0; i < Math.ceil(100_000 / EXPORT_BATCH); i++) {
     const { items, total } = await fetchInventoryPage(
       businessId,
       search,

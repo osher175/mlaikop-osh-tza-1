@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import { v2Button } from '@/components/v2/Controls';
 import { Bidi } from '@/components/v2/Display';
 import { EmptyState, ErrorState, LoadingSkeleton } from '@/components/v2/States';
+import { archiveMigrationPending } from '@/lib/v2/archivedProduct';
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -96,7 +97,12 @@ export const ProductArchivePanel: React.FC<{
 
   return (
     <section className={shell} aria-label="ארכיון מוצרים">
-      {archived.isLoading ? <LoadingSkeleton variant="panel" /> : archived.error ? (
+      {archived.isLoading ? <LoadingSkeleton variant="panel" /> : archiveMigrationPending(archived.error) ? (
+        <ErrorState
+          title="ארכיון המוצרים עדיין לא זמין"
+          description="עדכון מסד הנתונים שמוסיף את הארכיון עדיין לא הוחל. זו אינה רשימה ריקה. המלאי הפעיל נשאר זמין."
+        />
+      ) : archived.error ? (
         <ErrorState onRetry={() => { void archived.refetch(); }} />
       ) : (archived.data ?? []).length === 0 ? (
         <EmptyState title="אין מוצרים בארכיון" description={term ? 'לא נמצא מוצר בארכיון לפי החיפוש.' : 'מוצרים שהועברו לארכיון יופיעו כאן.'} />

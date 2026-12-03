@@ -828,9 +828,26 @@ BEGIN
 END $$;
 
 DO $$
+DECLARE
+  v_count integer;
 BEGIN
   IF has_function_privilege('anon', 'public.reactivate_product(uuid, text)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.reactivate_product(uuid, text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL reactivation privileges';
+  END IF;
+  SELECT COUNT(*) INTO v_count
+  FROM (
+    SELECT id, name, barcode, brand_id, archived_at, archive_reason, quantity
+    FROM public.products
+    WHERE business_id = '10000000-0000-0000-0000-000000000001'
+      AND archived_at IS NOT NULL
+    ORDER BY archived_at DESC
+    LIMIT 50
+  ) archived_page;
+  IF v_count < 1 THEN
+    RAISE EXCEPTION 'FAIL archive page query';
+  END IF;
+  IF has_table_privilege('anon', 'public.products', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL anonymous product read';
   END IF;
 END $$;

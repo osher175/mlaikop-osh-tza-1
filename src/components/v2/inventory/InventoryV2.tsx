@@ -13,6 +13,7 @@ import {
 } from '@/hooks/useInventoryProductsPage';
 import { addDraftLine } from '@/lib/v2/saleDraft';
 import { exportInventoryToCSV } from '@/utils/exportInventoryCSV';
+import { archiveMigrationPending, messageOf } from '@/lib/v2/archivedProduct';
 import { EditProductDialog } from '@/components/inventory/EditProductDialog';
 import { ProductArchivePanel } from '@/components/inventory/ProductArchivePanel';
 import { ProductImageViewer } from '@/components/inventory/ProductImageViewer';
@@ -77,17 +78,6 @@ export const InventoryV2: React.FC = () => {
   const canEdit = !!permissions.canEditProducts;
   const hideOutOfStock = availableOnly && stockFilter === 'all';
 
-  if (businessContext === null) {
-    return (
-      <div dir="rtl" className="font-[Heebo] py-16 text-center">
-        <Package className="mx-auto mb-4 h-16 w-16 text-v2-muted" aria-hidden />
-        <h2 className="text-xl font-bold">לא נמצא עסק מקושר</h2>
-        <p className="mt-2 text-v2-muted">אנא וודא שהצטרפת לעסק או יצרת עסק חדש</p>
-        <button type="button" className={`${v2Button.primary} mt-6`} onClick={() => navigate('/onboarding')}>חזור להגדרת העסק</button>
-      </div>
-    );
-  }
-
   const update = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(patch)) {
@@ -103,13 +93,18 @@ export const InventoryV2: React.FC = () => {
     queryKey: ['v2-inventory-available', businessId, debounced, page],
     enabled: !!businessId && hideOutOfStock,
     queryFn: async () => {
-      let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).is('archived_at', null).gt('quantity', 0);
-      const term = debounced.replace(/[%_,]/g, '').trim();
-      if (term) query = query.or(`name.ilike.%${term}%,barcode.ilike.%${term}%,location.ilike.%${term}%`);
-      const from = (page - 1) * PAGE_SIZE;
-      const { data, error, count } = await query.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
-      if (error) throw error;
-      return { items: (data ?? []) as InventoryProduct[], total: count ?? 0 };
+      const load = async (excludeArchived: boolean) => {
+        let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).gt('quantity', 0);
+        if (excludeArchived) query = query.is('archived_at', null);
+        const term = debounced.replace(/[%_,]/g, '').trim();
+        if (term) query = query.or(`name.ilike.%${term}%,barcode.ilike.%${term}%,location.ilike.%${term}%`);
+        const from = (page - 1) * PAGE_SIZE;
+        return query.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+      };
+      let result = await load(true);
+      if (result.error && archiveMigrationPending(result.error)) result = await load(false);
+      if (result.error) throw result.error;
+      return { items: (result.data ?? []) as InventoryProduct[], total: result.count ?? 0 };
     },
   });
   const { counts, isLoading: countsLoading } = useInventoryStockCounts();
@@ -158,8 +153,8 @@ export const InventoryV2: React.FC = () => {
         : await fetchAllMatchingProducts(businessId, debounced, stockFilter);
       const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
       await exportInventoryToCSV(unique);
-    } catch {
-      toast({ title: 'הייצוא נכשל', variant: 'destructive' });
+    } catch (error) {
+      toast({ title: 'הייצוא נכשל', description: messageOf(error) || 'יצירת קובץ האקסל נכשלה.', variant: 'destructive' });
     } finally {
       setExporting(false);
     }
@@ -172,6 +167,17 @@ export const InventoryV2: React.FC = () => {
     { label: 'מלאי נמוך', value: counts.lowStock, hint: '1 עד 5 יחידות', icon: TriangleAlert, card: 'bg-[#fff6e8] border-[#ffe7c2]', valueClass: 'text-v2-amber' },
     { label: 'אזל מהמלאי', value: counts.outOfStock, hint: '0 יחידות', icon: Package, card: 'bg-[#fff1f3] border-[#ffd9df]', valueClass: 'text-v2-red' },
   ], [counts]);
+
+  if (businessContext === null) {
+    return (
+      <div dir="rtl" className="font-[Heebo] py-16 text-center">
+        <Package className="mx-auto mb-4 h-16 w-16 text-v2-muted" aria-hidden />
+        <h2 className="text-xl font-bold">לא נמצא עסק מקושר</h2>
+        <p className="mt-2 text-v2-muted">אנא וודא שהצטרפת לעסק או יצרת עסק חדש</p>
+        <button type="button" className={`${v2Button.primary} mt-6`} onClick={() => navigate('/onboarding')}>חזור להגדרת העסק</button>
+      </div>
+    );
+  }
 
   return (
     <div dir="rtl" className="font-[Heebo] text-v2-text min-w-0">
