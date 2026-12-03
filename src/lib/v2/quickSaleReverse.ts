@@ -17,7 +17,7 @@ export interface ReversedQuickSale {
  * QUICK_SALE_REFRESH_KEYS. Do not pass a V2 transaction to reverse_inventory_action.
  * The call is refused while the activation gate is closed, so this task cannot reverse a sale.
  */
-export async function reverseQuickSale(businessId: string, transactionId: string): Promise<ReversedQuickSale> {
+export async function reverseQuickSale(businessId: string, transactionId: string, reactivate = false): Promise<ReversedQuickSale> {
   if (!QUICK_SALE_PERSISTENCE_READY) {
     throw new Error('ביטול עסקת V2 כבוי עד להפעלה המבוקרת.');
   }
@@ -38,6 +38,7 @@ export async function reverseQuickSale(businessId: string, transactionId: string
   const { data, error } = await supabase.rpc('reverse_quick_sale', {
     p_business_id: businessId,
     p_transaction_id: transactionId,
+    p_reactivate: reactivate,
   });
   if (error) throw new Error(hebrewSaleError(error));
   const parsed: QuickSaleRpcResult | null = readQuickSaleRpcResult(data);

@@ -16,6 +16,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.products WHERE archived_at IS NOT NULL) THEN
     RAISE EXCEPTION 'rollback refused: a product is archived';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.audit_logs
+    WHERE action_type IN ('product_archived', 'product_reactivated')
+  ) THEN
+    RAISE EXCEPTION 'rollback refused: archival lifecycle evidence exists';
+  END IF;
   IF to_regclass('public.product_cost_events') IS NOT NULL
      AND EXISTS (
        SELECT 1 FROM public.product_cost_events
@@ -37,6 +43,7 @@ DROP TRIGGER IF EXISTS trg_record_product_cost_event ON public.products;
 DROP TRIGGER IF EXISTS product_cost_events_immutable ON public.product_cost_events;
 DROP TRIGGER IF EXISTS inventory_actions_preserve_span ON public.inventory_actions;
 
+DROP FUNCTION IF EXISTS public.reactivate_product(uuid, text);
 DROP FUNCTION IF EXISTS public.archive_product(uuid, text);
 DROP FUNCTION IF EXISTS public.product_identity_snapshot(uuid, uuid, text, text, uuid, uuid, uuid, integer, numeric, numeric);
 DROP FUNCTION IF EXISTS public.products_reject_archived_quantity_change();
@@ -1223,6 +1230,124 @@ GRANT EXECUTE ON FUNCTION public.reverse_inventory_action(UUID) TO authenticated
 -- record_legacy_sale is introduced by this migration and was not in the applied
 -- migration history. Rollback removes it.
 DROP FUNCTION IF EXISTS public.record_legacy_sale(uuid, uuid, integer, numeric, uuid, text, uuid);
+DROP FUNCTION IF EXISTS public.reverse_inventory_action(uuid, boolean);
+DROP FUNCTION IF EXISTS public.reverse_quick_sale(uuid, uuid, boolean);
+DROP FUNCTION IF EXISTS public.record_customer_return(uuid, uuid, integer, uuid, text, text, boolean);
+
+CREATE OR REPLACE FUNCTION public.record_customer_return(
+  p_business_id uuid,
+  p_original_action_id uuid,
+  p_quantity integer,
+  p_idempotency_key uuid,
+  p_disposition text,
+  p_notes text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $customer_return$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_existing uuid;
+  v_original record;
+  v_returned integer;
+  v_quantity integer;
+  v_delta integer;
+  v_action_id uuid;
+BEGIN
+  IF v_uid IS NULL THEN RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501'; END IF;
+  IF p_business_id IS NULL OR p_original_action_id IS NULL OR p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'invalid customer return';
+  END IF;
+  IF p_quantity IS NULL OR p_quantity <= 0 THEN RAISE EXCEPTION 'invalid quantity'; END IF;
+  IF p_disposition NOT IN ('restock', 'damaged') THEN RAISE EXCEPTION 'invalid return disposition'; END IF;
+  IF p_notes IS NOT NULL AND length(p_notes) > 2000 THEN RAISE EXCEPTION 'notes are too long'; END IF;
+  IF public.is_business_member(p_business_id, v_uid) IS DISTINCT FROM true
+     OR public.can_business_write(p_business_id) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'access denied' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_business_id::text || ':customer-return:' || p_idempotency_key::text, 0));
+  SELECT id INTO v_existing FROM public.inventory_actions
+  WHERE business_id = p_business_id AND reference_type = 'customer_return' AND reference_id = p_idempotency_key;
+  IF v_existing IS NOT NULL THEN
+    SELECT p.quantity INTO v_quantity
+    FROM public.products p
+    JOIN public.inventory_actions a ON a.product_id = p.id AND a.business_id = p.business_id
+    WHERE a.id = v_existing;
+    RETURN jsonb_build_object('action_id', v_existing, 'replayed', true, 'new_quantity', v_quantity);
+  END IF;
+
+  SELECT id, product_id, quantity_changed, sale_total_ils, reference_type, is_reversal, reversed_at
+    INTO v_original
+  FROM public.inventory_actions
+  WHERE id = p_original_action_id AND business_id = p_business_id
+  FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'sale movement not found'; END IF;
+  IF COALESCE(v_original.is_reversal, false) OR v_original.reversed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'sale movement is already reversed';
+  END IF;
+  IF NOT (
+    v_original.sale_total_ils IS NOT NULL
+    OR v_original.reference_type = 'sale_transaction'
+  ) THEN
+    RAISE EXCEPTION 'original movement is not a sale';
+  END IF;
+
+  SELECT COALESCE(SUM(COALESCE((reference_meta->>'units')::integer, 0)), 0) INTO v_returned
+  FROM public.inventory_actions
+  WHERE business_id = p_business_id
+    AND reference_type = 'customer_return'
+    AND reference_meta->>'original_action_id' = p_original_action_id::text;
+  IF v_returned + p_quantity > ABS(v_original.quantity_changed) THEN
+    RAISE EXCEPTION 'return exceeds the sold quantity';
+  END IF;
+
+  SELECT quantity INTO v_quantity FROM public.products
+  WHERE id = v_original.product_id AND business_id = p_business_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'product not found'; END IF;
+  v_delta := CASE WHEN p_disposition = 'restock' THEN p_quantity ELSE 0 END;
+
+  BEGIN
+    INSERT INTO public.inventory_actions (
+      business_id, user_id, product_id, action_type, quantity_changed, currency,
+      notes, timestamp, source, reference_type, reference_id, is_reversal, reference_meta
+    ) VALUES (
+      p_business_id, v_uid, v_original.product_id, 'return', v_delta, 'ILS',
+      CASE WHEN p_disposition = 'restock' THEN 'החזרת לקוח למלאי' ELSE 'החזרת לקוח ללא החזרה למלאי' END
+        || CASE WHEN NULLIF(btrim(COALESCE(p_notes, '')), '') IS NULL THEN '' ELSE ' · ' || btrim(p_notes) END,
+      now(), 'customer_return', 'customer_return', p_idempotency_key, false,
+      jsonb_build_object(
+        'stock_before', COALESCE(v_quantity, 0),
+        'stock_after', COALESCE(v_quantity, 0) + v_delta,
+        'original_action_id', p_original_action_id,
+        'disposition', p_disposition,
+        'units', p_quantity,
+        'financial_refund', false
+      )
+    ) RETURNING id INTO v_action_id;
+
+    IF v_delta <> 0 THEN
+      UPDATE public.products
+      SET quantity = COALESCE(quantity, 0) + v_delta, updated_at = now()
+      WHERE id = v_original.product_id AND business_id = p_business_id;
+    END IF;
+  EXCEPTION WHEN unique_violation THEN
+    SELECT id INTO v_existing FROM public.inventory_actions
+    WHERE business_id = p_business_id AND reference_type = 'customer_return' AND reference_id = p_idempotency_key;
+    IF v_existing IS NULL THEN RAISE; END IF;
+    SELECT quantity INTO v_quantity FROM public.products
+    WHERE id = v_original.product_id AND business_id = p_business_id;
+    RETURN jsonb_build_object('action_id', v_existing, 'replayed', true, 'new_quantity', v_quantity);
+  END;
+
+  RETURN jsonb_build_object('action_id', v_action_id, 'replayed', false, 'new_quantity', COALESCE(v_quantity, 0) + v_delta);
+END;
+$customer_return$;
+
+GRANT EXECUTE ON FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text) TO authenticated;
+
 
 ALTER TABLE public.inventory_actions
   DROP COLUMN IF EXISTS quantity_before,

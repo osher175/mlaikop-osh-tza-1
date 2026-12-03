@@ -4,6 +4,8 @@
 --
 -- Replaces reverse_inventory_action so a reversal cannot drive stock negative,
 -- locks the product row, and stops when the product row is missing.
+-- The shipping signature, including explicit reactivation, lives in
+-- historical-inventory-preservation.UNAPPLIED.sql.
 -- Authorization stays narrower than is_active_business_actor:
 --   * the original actor, while they are still an actor of that business
 --   * the business owner

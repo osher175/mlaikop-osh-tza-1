@@ -538,3 +538,299 @@ BEGIN
 EXCEPTION WHEN SQLSTATE '42501' THEN
   NULL;
 END $$;
+
+SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+
+DO $$
+DECLARE
+  v jsonb;
+  v_id uuid := '41000000-0000-0000-0000-000000000041';
+  v_barcode text;
+  v_cost numeric;
+  v_supplier uuid;
+  v_movements integer;
+  v_costs integer;
+BEGIN
+  SELECT barcode, cost, supplier_id INTO v_barcode, v_cost, v_supplier
+  FROM public.products WHERE id = v_id;
+  SELECT COUNT(*) INTO v_movements FROM public.inventory_actions
+  WHERE product_id = '40000000-0000-0000-0000-000000000040';
+  SELECT COUNT(*) INTO v_costs FROM public.product_cost_events WHERE product_id = v_id;
+  v := public.reactivate_product(v_id, 'החזרה ידנית לפעילות');
+  IF (v->>'replayed')::boolean OR (v->>'product_id')::uuid <> v_id OR (v->>'quantity')::integer <> 0 THEN
+    RAISE EXCEPTION 'FAIL manual reactivation changed identity or quantity';
+  END IF;
+  IF (SELECT archived_at FROM public.products WHERE id = v_id) IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_id) <> 0
+     OR (SELECT barcode FROM public.products WHERE id = v_id) IS DISTINCT FROM v_barcode
+     OR (SELECT cost FROM public.products WHERE id = v_id) IS DISTINCT FROM v_cost
+     OR (SELECT supplier_id FROM public.products WHERE id = v_id) IS DISTINCT FROM v_supplier THEN
+    RAISE EXCEPTION 'FAIL reactivation did not preserve the product';
+  END IF;
+  IF (SELECT COUNT(*) FROM public.inventory_actions WHERE product_id = '40000000-0000-0000-0000-000000000040') <> v_movements THEN
+    RAISE EXCEPTION 'FAIL reactivation changed historical movements';
+  END IF;
+  IF (SELECT quantity_before FROM public.inventory_actions WHERE id = '50000000-0000-0000-0000-000000000050') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL reactivation rewrote a historical movement';
+  END IF;
+  IF (SELECT COUNT(*) FROM public.product_cost_events WHERE product_id = v_id) <> v_costs
+     OR (SELECT new_cost FROM public.product_cost_events WHERE product_id = v_id AND evidence_kind = 'migration_baseline') <> 0 THEN
+    RAISE EXCEPTION 'FAIL reactivation changed cost evidence';
+  END IF;
+  IF (SELECT COUNT(*) FROM public.audit_logs WHERE action_type = 'product_reactivated' AND target_id = v_id) <> 1 THEN
+    RAISE EXCEPTION 'FAIL reactivation audit';
+  END IF;
+  v := public.reactivate_product(v_id, 'החזרה ידנית לפעילות');
+  IF NOT (v->>'replayed')::boolean
+     OR (SELECT COUNT(*) FROM public.audit_logs WHERE action_type = 'product_reactivated' AND target_id = v_id) <> 1
+     OR (SELECT quantity FROM public.products WHERE id = v_id) <> 0 THEN
+    RAISE EXCEPTION 'FAIL duplicate reactivation';
+  END IF;
+END $$;
+
+SELECT set_config('request.jwt.claim.sub', '', false);
+
+DO $$
+BEGIN
+  PERFORM public.reactivate_product('41000000-0000-0000-0000-000000000041', NULL);
+  RAISE EXCEPTION 'FAIL unauthenticated reactivation';
+EXCEPTION WHEN SQLSTATE '42501' THEN
+  NULL;
+END $$;
+
+SELECT set_config('request.jwt.claim.sub', '22000000-0000-0000-0000-000000000022', false);
+
+DO $$
+BEGIN
+  PERFORM public.reactivate_product('42000000-0000-0000-0000-000000000042', NULL);
+  RAISE EXCEPTION 'FAIL cross-business reactivation';
+EXCEPTION WHEN SQLSTATE 'P0002' THEN
+  NULL;
+END $$;
+
+SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+
+DO $$
+BEGIN
+  UPDATE public.products SET barcode = 'HI1B-SAME' WHERE id = '40000000-0000-0000-0000-000000000040';
+  UPDATE public.products SET barcode = 'HI1B-SAME' WHERE id = '42000000-0000-0000-0000-000000000042';
+  PERFORM public.reactivate_product('42000000-0000-0000-0000-000000000042', NULL);
+  RAISE EXCEPTION 'FAIL barcode conflict was merged';
+EXCEPTION WHEN SQLSTATE '23505' THEN
+  IF (SELECT archived_at FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') IS NULL THEN
+    RAISE EXCEPTION 'FAIL barcode conflict reactivated the archived product';
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v_sale uuid;
+  v_before integer;
+  v jsonb;
+BEGIN
+  SELECT id INTO v_sale FROM public.inventory_actions
+  WHERE product_id = '44000000-0000-0000-0000-000000000044'
+    AND quantity_changed = -1
+    AND sale_total_ils IS NOT NULL
+    AND reversed_at IS NULL
+    AND COALESCE(is_reversal, false) = false
+  ORDER BY timestamp
+  LIMIT 1;
+  BEGIN
+    PERFORM public.record_customer_return(
+      '10000000-0000-0000-0000-000000000001', v_sale, 1,
+      '72000000-0000-0000-0000-000000000072', 'restock', NULL, false
+    );
+    RAISE EXCEPTION 'FAIL restock without approval';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+  IF (SELECT archived_at FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') IS NULL THEN
+    RAISE EXCEPTION 'FAIL rejected return reactivated the product';
+  END IF;
+  SELECT COUNT(*) INTO v_before FROM public.inventory_actions
+  WHERE product_id = '44000000-0000-0000-0000-000000000044';
+  v := public.record_customer_return(
+    '10000000-0000-0000-0000-000000000001', v_sale, 1,
+    '72000000-0000-0000-0000-000000000072', 'restock', NULL, true
+  );
+  IF (v->>'replayed')::boolean
+     OR (SELECT archived_at FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') <> 1
+     OR (SELECT id FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') IS NULL THEN
+    RAISE EXCEPTION 'FAIL approved customer return';
+  END IF;
+  IF (SELECT quantity_before FROM public.inventory_actions WHERE id = (v->>'action_id')::uuid) <> 0
+     OR (SELECT quantity_after FROM public.inventory_actions WHERE id = (v->>'action_id')::uuid) <> 1
+     OR (SELECT quantity_changed FROM public.inventory_actions WHERE id = (v->>'action_id')::uuid) <> 1 THEN
+    RAISE EXCEPTION 'FAIL return movement evidence';
+  END IF;
+  v := public.record_customer_return(
+    '10000000-0000-0000-0000-000000000001', v_sale, 1,
+    '72000000-0000-0000-0000-000000000072', 'restock', NULL, true
+  );
+  IF NOT (v->>'replayed')::boolean
+     OR (SELECT COUNT(*) FROM public.inventory_actions WHERE product_id = '44000000-0000-0000-0000-000000000044') <> v_before + 1
+     OR (SELECT quantity FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') <> 1 THEN
+    RAISE EXCEPTION 'FAIL replayed customer return duplicated stock';
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v jsonb;
+  v_sale uuid;
+  v_product uuid := '47200000-0000-0000-0000-000000000047';
+BEGIN
+  INSERT INTO public.products (id, business_id, name, quantity, cost, price, created_by)
+  VALUES (v_product, '10000000-0000-0000-0000-000000000001', 'Damaged return tire', 1, 4, 20, '11000000-0000-0000-0000-000000000011');
+  v := public.record_legacy_sale(
+    '10000000-0000-0000-0000-000000000001', v_product, 1, 20,
+    '76000000-0000-0000-0000-000000000076', NULL, NULL
+  );
+  PERFORM public.archive_product(v_product, NULL);
+  PERFORM public.record_customer_return(
+    '10000000-0000-0000-0000-000000000001', (v->>'action_id')::uuid, 1,
+    '71000000-0000-0000-0000-000000000071', 'damaged', NULL, false
+  );
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_product) <> 0
+     OR EXISTS (SELECT 1 FROM public.audit_logs WHERE action_type = 'product_reactivated' AND target_id = v_product) THEN
+    RAISE EXCEPTION 'FAIL damaged return reactivated an archived product';
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v jsonb;
+  v_sale uuid;
+  v_product uuid := '47000000-0000-0000-0000-000000000047';
+BEGIN
+  INSERT INTO public.products (id, business_id, name, quantity, cost, price, created_by)
+  VALUES (v_product, '10000000-0000-0000-0000-000000000001', 'Return failure tire', 1, 4, 20, '11000000-0000-0000-0000-000000000011');
+  v := public.record_legacy_sale(
+    '10000000-0000-0000-0000-000000000001', v_product, 1, 20,
+    '73000000-0000-0000-0000-000000000073', NULL, NULL
+  );
+  v_sale := (v->>'action_id')::uuid;
+  PERFORM public.archive_product(v_product, NULL);
+  CREATE OR REPLACE FUNCTION public.hi1b_fail_stock_restore() RETURNS trigger
+  LANGUAGE plpgsql AS $fail$
+  BEGIN
+    IF NEW.product_id = '47000000-0000-0000-0000-000000000047' AND NEW.action_type = 'return' THEN
+      RAISE EXCEPTION 'forced return failure';
+    END IF;
+    IF NEW.product_id = '47100000-0000-0000-0000-000000000047' AND COALESCE(NEW.is_reversal, false) THEN
+      RAISE EXCEPTION 'forced reversal failure';
+    END IF;
+    RETURN NEW;
+  END $fail$;
+  CREATE TRIGGER hi1b_fail_stock_restore
+    BEFORE INSERT ON public.inventory_actions
+    FOR EACH ROW EXECUTE FUNCTION public.hi1b_fail_stock_restore();
+  BEGIN
+    PERFORM public.record_customer_return(
+      '10000000-0000-0000-0000-000000000001', v_sale, 1,
+      '74000000-0000-0000-0000-000000000074', 'restock', NULL, true
+    );
+    RAISE EXCEPTION 'FAIL return should have rolled back';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE '%forced return failure%' THEN RAISE; END IF;
+  END;
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_product) <> 0
+     OR EXISTS (SELECT 1 FROM public.audit_logs WHERE action_type = 'product_reactivated' AND target_id = v_product) THEN
+    RAISE EXCEPTION 'FAIL failed return kept the reactivation';
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  v jsonb;
+  v_product uuid := '47100000-0000-0000-0000-000000000047';
+BEGIN
+  INSERT INTO public.products (id, business_id, name, quantity, cost, price, created_by)
+  VALUES (v_product, '10000000-0000-0000-0000-000000000001', 'Reversal tire', 1, 4, 20, '11000000-0000-0000-0000-000000000011');
+  v := public.record_legacy_sale(
+    '10000000-0000-0000-0000-000000000001', v_product, 1, 20,
+    '75000000-0000-0000-0000-000000000075', NULL, NULL
+  );
+  PERFORM public.archive_product(v_product, NULL);
+  BEGIN
+    PERFORM public.reverse_inventory_action((v->>'action_id')::uuid, false);
+    RAISE EXCEPTION 'FAIL reversal without approval';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NULL THEN
+    RAISE EXCEPTION 'FAIL rejected reversal reactivated the product';
+  END IF;
+  BEGIN
+    PERFORM public.reverse_inventory_action((v->>'action_id')::uuid, true);
+    RAISE EXCEPTION 'FAIL reversal should have rolled back';
+  EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE '%forced reversal failure%' THEN RAISE; END IF;
+  END;
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_product) <> 0 THEN
+    RAISE EXCEPTION 'FAIL failed reversal kept the reactivation';
+  END IF;
+  DROP TRIGGER hi1b_fail_stock_restore ON public.inventory_actions;
+  DROP FUNCTION public.hi1b_fail_stock_restore();
+  v := public.reverse_inventory_action((v->>'action_id')::uuid, true);
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_product) <> 1
+     OR (SELECT id FROM public.products WHERE id = v_product) IS NULL THEN
+    RAISE EXCEPTION 'FAIL approved reversal';
+  END IF;
+  BEGIN
+    PERFORM public.reverse_inventory_action((v->>'action_id')::uuid, true);
+    RAISE EXCEPTION 'FAIL reversal replay restored stock again';
+  EXCEPTION WHEN OTHERS THEN
+    IF (SELECT quantity FROM public.products WHERE id = v_product) <> 1 THEN
+      RAISE EXCEPTION 'FAIL reversal replay changed quantity';
+    END IF;
+  END;
+END $$;
+
+DO $$
+DECLARE
+  v jsonb;
+  v_product uuid := '47300000-0000-0000-0000-000000000047';
+BEGIN
+  INSERT INTO public.products (id, business_id, name, quantity, cost, price, created_by)
+  VALUES (v_product, '10000000-0000-0000-0000-000000000001', 'Quick reversal tire', 1, 4, 40, '11000000-0000-0000-0000-000000000011');
+  v := public.complete_quick_sale(
+    '10000000-0000-0000-0000-000000000001',
+    '77000000-0000-0000-0000-000000000077',
+    '51000000-0000-0000-0000-000000000051',
+    NULL,
+    jsonb_build_array(jsonb_build_object(
+      'product_id', v_product, 'quantity', 1, 'unit_price_gross', 40, 'list_unit_gross', 40, 'axle', 'single'
+    ))
+  );
+  PERFORM public.archive_product(v_product, NULL);
+  BEGIN
+    PERFORM public.reverse_quick_sale('10000000-0000-0000-0000-000000000001', (v->>'transaction_id')::uuid, false);
+    RAISE EXCEPTION 'FAIL quick-sale reversal without approval';
+  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+    NULL;
+  END;
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NULL THEN
+    RAISE EXCEPTION 'FAIL rejected quick-sale reversal reactivated the product';
+  END IF;
+  PERFORM public.reverse_quick_sale('10000000-0000-0000-0000-000000000001', (v->>'transaction_id')::uuid, true);
+  IF (SELECT archived_at FROM public.products WHERE id = v_product) IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = v_product) <> 1
+     OR (SELECT COUNT(*) FROM public.inventory_actions WHERE product_id = v_product AND is_reversal) <> 1 THEN
+    RAISE EXCEPTION 'FAIL approved quick-sale reversal';
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF has_function_privilege('anon', 'public.reactivate_product(uuid, text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reactivate_product(uuid, text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL reactivation privileges';
+  END IF;
+END $$;

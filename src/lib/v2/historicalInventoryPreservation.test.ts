@@ -83,4 +83,8 @@ assert.equal(rollback.includes('archived_at IS NOT NULL'), true);
 assert.equal(rollback.includes('product_cost_events'), true);
 assert.equal(rollback.includes("evidence_kind IS DISTINCT FROM 'migration_baseline'"), true);
 assert.equal(rollback.includes('quantity_before IS NOT NULL'), true);
+assert.equal(rollback.includes('product_reactivated'), true);
+assert.equal(migration.includes('reactivate_product'), true);
+assert.equal(migration.includes('ARCHIVED_PRODUCT'), true);
+assert.equal(read('../../../docs/v2/historical-inventory-preservation-preflight.READONLY.sql').includes('list_unit_gross_ils'), true);
 assert.equal(read('../../../src/components/inventory/DeleteProductDialog.tsx').includes('התאמת מלאי או החזרה לספק'), true);

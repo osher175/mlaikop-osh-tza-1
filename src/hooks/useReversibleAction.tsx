@@ -4,6 +4,7 @@ import { customerReturnBlocksReversal } from '@/lib/v2/inventoryLifecycle';
 import { fullReversalClosed } from '@/lib/v2/reversalRules';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { requiresReactivation } from '@/lib/v2/archivedProduct';
 
 const STORAGE_KEY = 'mlaiko:last-reversible-action';
 const WINDOW_MS = 10 * 60 * 1000; // 10 minutes
@@ -79,26 +80,28 @@ export const useReversibleAction = () => {
     }
   }, [action, msRemaining]);
 
-  const reverse = useCallback(async () => {
-    if (!action) return;
+  const reverse = useCallback(async (reactivate = false) => {
+    if (!action) return 'idle' as const;
     // Legacy inventory_actions only. A V2 sale is reversed with reverse_quick_sale, not this RPC.
     try {
       if (fullReversalClosed(await customerReturnBlocksReversal(action.action_id))) {
         toast.error('אי אפשר לבטל את כל המכירה אחרי החזרה חלקית', {
           description: 'המלאי לא שונה. ההחזרה החלקית נשארת רשומה.',
         });
-        return;
+        return 'blocked' as const;
       }
     } catch {
       toast.error('לא הצלחנו לבדוק החזרות קודמות', { description: 'המלאי לא שונה.' });
-      return;
+      return 'blocked' as const;
     }
     const { error } = await supabase.rpc('reverse_inventory_action', {
       p_action_id: action.action_id,
+      p_reactivate: reactivate,
     });
     if (error) {
+      if (requiresReactivation(error)) return 'needs-reactivation' as const;
       toast.error('לא הצלחנו לבטל את הפעולה', { description: error.message });
-      return;
+      return 'failed' as const;
     }
     toast.success('הפעולה בוטלה', {
       description: `המלאי של ${action.product_name} שוחזר`,
@@ -111,6 +114,7 @@ export const useReversibleAction = () => {
     queryClient.invalidateQueries({ queryKey: ['reports'] });
     queryClient.invalidateQueries({ queryKey: ['bi-analytics'] });
     queryClient.invalidateQueries({ queryKey: ['dashboard-reports'] });
+    return 'done' as const;
   }, [action, queryClient]);
 
   const clear = useCallback(() => {

@@ -44,11 +44,13 @@ if (applied.status !== 0) {
 }
 
 const race = await raceArchive(database);
+const reactivation = await raceReactivate(database);
 const refused = run(['-d', database, '-f', 'docs/v2/historical-inventory-preservation-rollback.UNAPPLIED.sql']);
 const refusedOk = refused.status !== 0 && `${refused.stdout}\n${refused.stderr}`.includes('rollback refused');
 run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${database}`]);
-if (!race.ok || !refusedOk) {
+if (!race.ok || !reactivation.ok || !refusedOk) {
   console.log(race.detail);
+  console.log(reactivation.detail);
   console.log(refused.stdout);
   console.log(refused.stderr);
   process.exit(1);
@@ -80,6 +82,31 @@ if (cleanApplied.status !== 0 || !cleanCheck.stdout.includes('t')) {
   console.log(cleanApplied.stderr);
   console.log(cleanCheck.stdout);
   console.log(cleanCheck.stderr);
+  process.exit(1);
+}
+const mismatchName = `${database}_mismatch`;
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${mismatchName}`]);
+run(['-d', 'postgres', '-c', `CREATE DATABASE ${mismatchName}`]);
+run(['-d', mismatchName, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
+run(['-d', mismatchName, '-c', `CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
+  RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$`]);
+const mismatch = run(['-d', mismatchName, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${mismatchName}`]);
+const mismatchOk = mismatch.status !== 0 && `${mismatch.stdout}\n${mismatch.stderr}`.includes('complete_quick_sale is not the expected pre-HI.1 list-price snapshot');
+
+const matchName = `${database}_match`;
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${matchName}`]);
+run(['-d', 'postgres', '-c', `CREATE DATABASE ${matchName}`]);
+run(['-d', matchName, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
+run(['-d', matchName, '-c', `CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
+  RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"list_unit_gross_ils":1}'::jsonb $$`]);
+const matched = run(['-d', matchName, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${matchName}`]);
+if (!mismatchOk || matched.status !== 0) {
+  console.log(mismatch.stdout);
+  console.log(mismatch.stderr);
+  console.log(matched.stdout);
+  console.log(matched.stderr);
   process.exit(1);
 }
 console.log('HI.1 isolated database: PASS');
@@ -157,5 +184,107 @@ async function raceArchive(db) {
   return {
     ok: held.code === 0 && blocked && visible && archivedFirst.code === 0 && stockBlocked && archivedZero,
     detail: `${held.err}\n${archived.err}\n${state.stdout}\n${stock.err}\n${after.stdout}`,
+  };
+}
+
+async function raceReactivate(db) {
+  run(['-d', db, '-c', `INSERT INTO public.products (
+      id, business_id, name, quantity, cost, price, created_by
+    ) VALUES (
+      '45200000-0000-0000-0000-000000000045',
+      '10000000-0000-0000-0000-000000000001',
+      'Race reactivation', 0, 1, 10, '11000000-0000-0000-0000-000000000011'
+    )`]);
+  const archiver = psqlSql(db, `
+    BEGIN;
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', true);
+    SELECT quantity FROM public.products WHERE id = '45200000-0000-0000-0000-000000000045' FOR UPDATE;
+    SELECT pg_sleep(3);
+    SELECT public.archive_product('45200000-0000-0000-0000-000000000045', NULL);
+    COMMIT;
+  `);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const reactivated = await psqlSql(db, `
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.reactivate_product('45200000-0000-0000-0000-000000000045', 'בדיקה');
+  `);
+  const archivedFirst = await archiver;
+  const state = run(['-d', db, '-c', `SELECT quantity, archived_at IS NULL AS active
+    FROM public.products WHERE id = '45200000-0000-0000-0000-000000000045'`]);
+  const activeAgain = state.stdout.includes('0') && state.stdout.includes('t');
+
+  run(['-d', db, '-c', `
+    INSERT INTO public.products (
+      id, business_id, name, quantity, cost, price, created_by
+    ) VALUES (
+      '45300000-0000-0000-0000-000000000045',
+      '10000000-0000-0000-0000-000000000001',
+      'Race archive after reactivation', 0, 1, 10, '11000000-0000-0000-0000-000000000011'
+    );
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.archive_product('45300000-0000-0000-0000-000000000045', NULL);
+  `]);
+  const holder = psqlSql(db, `
+    BEGIN;
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', true);
+    SELECT quantity FROM public.products WHERE id = '45300000-0000-0000-0000-000000000045' FOR UPDATE;
+    SELECT pg_sleep(3);
+    SELECT public.reactivate_product('45300000-0000-0000-0000-000000000045', 'בדיקה');
+    COMMIT;
+  `);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const laterArchive = await psqlSql(db, `
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.archive_product('45300000-0000-0000-0000-000000000045', NULL);
+  `);
+  const held = await holder;
+  const after = run(['-d', db, '-c', `SELECT quantity, archived_at IS NOT NULL AS archived
+    FROM public.products WHERE id = '45300000-0000-0000-0000-000000000045'`]);
+
+  run(['-d', db, '-c', `INSERT INTO public.products (
+      id, business_id, name, quantity, cost, price, created_by
+    ) VALUES (
+      '45400000-0000-0000-0000-000000000045',
+      '10000000-0000-0000-0000-000000000001',
+      'Concurrent return', 1, 1, 10, '11000000-0000-0000-0000-000000000011'
+    )`]);
+  const sold = await psqlSql(db, `
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.record_legacy_sale(
+      '10000000-0000-0000-0000-000000000001',
+      '45400000-0000-0000-0000-000000000045',
+      1, 10, '78000000-0000-0000-0000-000000000078', NULL, NULL
+    );
+    SELECT public.archive_product('45400000-0000-0000-0000-000000000045', NULL);
+  `);
+  const sale = run(['-d', db, '-t', '-A', '-c', `SELECT id FROM public.inventory_actions
+    WHERE product_id = '45400000-0000-0000-0000-000000000045' AND action_type = 'sale'`]);
+  const saleId = sale.stdout.trim();
+  const firstReturn = psqlSql(db, `
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.record_customer_return(
+      '10000000-0000-0000-0000-000000000001', '${saleId}'::uuid, 1,
+      '79000000-0000-0000-0000-000000000079', 'restock', NULL, true
+    );
+  `);
+  const secondReturn = psqlSql(db, `
+    SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
+    SELECT public.record_customer_return(
+      '10000000-0000-0000-0000-000000000001', '${saleId}'::uuid, 1,
+      '79000000-0000-0000-0000-000000000079', 'restock', NULL, true
+    );
+  `);
+  const returns = await Promise.all([firstReturn, secondReturn]);
+  const returned = run(['-d', db, '-t', '-A', '-c', `SELECT
+    (SELECT quantity FROM public.products WHERE id = '45400000-0000-0000-0000-000000000045')::text
+    || '|' ||
+    (SELECT COUNT(*) FROM public.inventory_actions
+      WHERE product_id = '45400000-0000-0000-0000-000000000045' AND action_type = 'return')::text`]);
+  const once = returned.stdout.trim() === '1|1' && returns.every((item) => item.code === 0);
+  return {
+    ok: archivedFirst.code === 0 && reactivated.code === 0 && activeAgain
+      && held.code === 0 && laterArchive.code === 0 && after.stdout.includes('0') && after.stdout.includes('t')
+      && sold.code === 0 && once,
+    detail: `${archivedFirst.err}\n${reactivated.err}\n${state.stdout}\n${held.err}\n${laterArchive.err}\n${after.stdout}\n${sold.err}\n${returns.map((item) => item.err).join('\n')}\n${returned.stdout}`,
   };
 }

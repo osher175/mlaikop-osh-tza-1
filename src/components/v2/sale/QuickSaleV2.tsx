@@ -16,6 +16,9 @@ import { quoteDraft } from '@/lib/v2/saleQuote';
 import { completeQuickSale } from '@/lib/v2/quickSaleWrite';
 import { UNKNOWN_COST_SALE_MESSAGE } from '@/lib/v2/legacyInventoryWrite';
 import { reverseQuickSale } from '@/lib/v2/quickSaleReverse';
+import { reactivationConfirmation, requiresReactivation } from '@/lib/v2/archivedProduct';
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { snapshotSaleDiscount } from '@/lib/v2/saleDiscount';
 import { sizeFromName } from '@/components/v2/inventory/InventoryV2';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
@@ -57,6 +60,7 @@ export const QuickSaleV2: React.FC = () => {
   const savingRef = useRef(false);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [reversing, setReversing] = useState(false);
+  const [confirmReactivation, setConfirmReactivation] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [salespersonNotice, setSalespersonNotice] = useState<string | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
@@ -281,11 +285,12 @@ export const QuickSaleV2: React.FC = () => {
               setReversing(true);
               setSaveError(null);
               try {
-                const result = await reverseQuickSale(businessId, savedId);
+                const result = await reverseQuickSale(businessId, savedId, false);
                 setSaveError(result.replayed ? 'העסקה כבר בוטלה. המלאי לא שונה שוב.' : 'העסקה בוטלה והמלאי הוחזר.');
                 setSavedId(null);
               } catch (error) {
-                setSaveError(error instanceof Error ? error.message : 'הביטול נכשל. המלאי לא שונה.');
+                if (requiresReactivation(error)) setConfirmReactivation(true);
+                else setSaveError(error instanceof Error ? error.message : 'הביטול נכשל. המלאי לא שונה.');
               } finally {
                 setReversing(false);
               }
@@ -298,6 +303,31 @@ export const QuickSaleV2: React.FC = () => {
           {!savedId && saveError && <p className="text-xs text-v2-red font-semibold">{saveError}</p>}
         </div>
       </div>
+      <AlertDialog open={confirmReactivation} onOpenChange={setConfirmReactivation}>
+        <AlertDialogContent dir="rtl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>המוצר בארכיון</AlertDialogTitle>
+            <AlertDialogDescription>{reactivationConfirmation}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={reversing}>ביטול</AlertDialogCancel>
+            <Button disabled={reversing || !savedId} onClick={async () => {
+              if (!savedId) return;
+              setReversing(true);
+              try {
+                const result = await reverseQuickSale(businessId, savedId, true);
+                setSaveError(result.replayed ? 'העסקה כבר בוטלה. המלאי לא שונה שוב.' : 'העסקה בוטלה, המוצר חזר לפעילות והמלאי הוחזר.');
+                setSavedId(null);
+                setConfirmReactivation(false);
+              } catch (error) {
+                setSaveError(error instanceof Error ? error.message : 'הביטול נכשל. המלאי לא שונה.');
+              } finally {
+                setReversing(false);
+              }
+            }}>{reversing ? 'מבטל…' : 'אישור החזרה לפעילות'}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

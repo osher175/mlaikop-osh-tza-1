@@ -14,6 +14,7 @@ import {
 import { addDraftLine } from '@/lib/v2/saleDraft';
 import { exportInventoryToCSV } from '@/utils/exportInventoryCSV';
 import { EditProductDialog } from '@/components/inventory/EditProductDialog';
+import { ProductArchivePanel } from '@/components/inventory/ProductArchivePanel';
 import { ProductImageViewer } from '@/components/inventory/ProductImageViewer';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
 import { Bidi, CurrencyValue, StatusBadge } from '@/components/v2/Display';
@@ -67,6 +68,7 @@ export const InventoryV2: React.FC = () => {
   const [exporting, setExporting] = React.useState(false);
 
   const search = params.get('q') ?? '';
+  const catalog = params.get('catalog') === 'archive' ? 'archive' : 'active';
   const stockFilter: StockFilter = isStock(params.get('stock')) ? params.get('stock') as StockFilter : 'all';
   const availableOnly = params.get('available') === '1';
   const page = Math.max(1, Number(params.get('page')) || 1);
@@ -209,8 +211,12 @@ export const InventoryV2: React.FC = () => {
       )}
 
       <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] p-3 mb-3 flex flex-col gap-3">
-        <SearchInput value={search} onChange={(value) => update({ q: value || null, page: null })} label="חיפוש מלאי" placeholder="חיפוש לפי שם, מידה בתוך השם, מותג בתוך השם, ברקוד או מיקום" />
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label="קטלוג מוצרים">
+          <button type="button" role="tab" aria-selected={catalog === 'active'} className={catalog === 'active' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: null, page: null })}>מלאי פעיל</button>
+          <button type="button" role="tab" aria-selected={catalog === 'archive'} className={catalog === 'archive' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: 'archive', page: null })}>ארכיון</button>
+        </div>
+        <SearchInput value={search} onChange={(value) => update({ q: value || null, page: null })} label={catalog === 'archive' ? 'חיפוש בארכיון' : 'חיפוש מלאי'} placeholder={catalog === 'archive' ? 'חיפוש לפי שם או ברקוד' : 'חיפוש לפי שם, מידה בתוך השם, מותג בתוך השם, ברקוד או מיקום'} />
+        {catalog === 'active' && <div className="flex flex-wrap items-center gap-3">
           <label className="text-sm font-semibold text-v2-navy">
             סטטוס מלאי
             <select className="mr-2 h-11 rounded-v2-control border border-v2-border bg-v2-surface px-3" value={stockFilter} onChange={(event) => update({ stock: event.target.value === 'all' ? null : event.target.value, page: null })}>
@@ -229,10 +235,13 @@ export const InventoryV2: React.FC = () => {
             />
             הצג רק מוצרים זמינים
           </label>
-        </div>
+        </div>}
       </div>
 
-      <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden">
+      {catalog === 'archive' && businessId ? (
+        <ProductArchivePanel businessId={businessId} search={debounced} canWrite={canEdit} />
+      ) : null}
+      {catalog === 'active' && <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden">
         {isLoading ? <LoadingSkeleton variant="panel" /> : error ? <ErrorState onRetry={() => { void listed.refetch(); void available.refetch(); }} /> : products.length === 0 ? (
           <EmptyState title="לא נמצאו מוצרים" description="נסו חיפוש אחר או סטטוס מלאי אחר." />
         ) : (
@@ -289,7 +298,7 @@ export const InventoryV2: React.FC = () => {
             <button type="button" className={v2Button.secondary} disabled={page >= pages} onClick={() => update({ page: String(page + 1) })}>הבא</button>
           </div>
         </div>
-      </div>
+      </div>}
 
       {canEdit && (
         <EditProductDialog product={editing} open={!!editing} showAgingSection onOpenChange={(open) => { if (!open) setEditing(null); }} onProductUpdated={() => { void listed.refetch(); void available.refetch(); }} />

@@ -2,6 +2,11 @@ import React from 'react';
 import { Undo2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useReversibleAction } from '@/hooks/useReversibleAction';
+import { reactivationConfirmation } from '@/lib/v2/archivedProduct';
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
 const formatMs = (ms: number) => {
   const total = Math.ceil(ms / 1000);
@@ -16,6 +21,8 @@ const formatMs = (ms: number) => {
  */
 export const UndoActionBanner: React.FC = () => {
   const { action, msRemaining, reverse, clear } = useReversibleAction();
+  const [confirming, setConfirming] = React.useState(false);
+  const [pending, setPending] = React.useState(false);
 
   if (!action || msRemaining <= 0) return null;
 
@@ -35,7 +42,12 @@ export const UndoActionBanner: React.FC = () => {
         size="sm"
         variant="outline"
         className="h-8 px-3 border-orange-300 text-orange-700 hover:bg-orange-50 shrink-0"
-        onClick={reverse}
+        onClick={async () => {
+          setPending(true);
+          const result = await reverse(false);
+          setPending(false);
+          if (result === 'needs-reactivation') setConfirming(true);
+        }}
       >
         בטל ({formatMs(msRemaining)})
       </Button>
@@ -48,6 +60,23 @@ export const UndoActionBanner: React.FC = () => {
       >
         <X className="h-4 w-4" />
       </Button>
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent dir="rtl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>המוצר בארכיון</AlertDialogTitle>
+            <AlertDialogDescription>{reactivationConfirmation}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>ביטול</AlertDialogCancel>
+            <Button disabled={pending} onClick={async () => {
+              setPending(true);
+              await reverse(true);
+              setPending(false);
+              setConfirming(false);
+            }}>{pending ? 'מבטל…' : 'אישור החזרה לפעילות'}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

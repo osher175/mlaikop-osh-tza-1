@@ -6,6 +6,8 @@
 -- them as damaged. Applying both would restore more than the sale deducted.
 -- This file rejects the full reversal after any customer return, restocked
 -- or damaged. It does not rewrite the sale, the return, or the stock.
+-- The shipping reversal signatures, including explicit reactivation, live in
+-- historical-inventory-preservation.UNAPPLIED.sql.
 --
 -- Depends on docs/v2/inventory-lifecycle.UNAPPLIED.sql only for the meaning
 -- of reference_type customer_return. The check is safe before that file:

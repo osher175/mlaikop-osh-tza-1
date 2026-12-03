@@ -319,13 +319,16 @@ BEGIN
 END;
 $supplier_return$;
 
+DROP FUNCTION IF EXISTS public.record_customer_return(uuid, uuid, integer, uuid, text, text);
+
 CREATE OR REPLACE FUNCTION public.record_customer_return(
   p_business_id uuid,
   p_original_action_id uuid,
   p_quantity integer,
   p_idempotency_key uuid,
   p_disposition text,
-  p_notes text DEFAULT NULL
+  p_notes text DEFAULT NULL,
+  p_reactivate boolean DEFAULT false
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -338,7 +341,9 @@ DECLARE
   v_original record;
   v_returned integer;
   v_quantity integer;
+  v_archived timestamptz;
   v_delta integer;
+  v_sold integer;
   v_action_id uuid;
 BEGIN
   IF v_uid IS NULL THEN RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501'; END IF;
@@ -385,14 +390,25 @@ BEGIN
   WHERE business_id = p_business_id
     AND reference_type = 'customer_return'
     AND reference_meta->>'original_action_id' = p_original_action_id::text;
-  IF v_returned + p_quantity > ABS(v_original.quantity_changed) THEN
+  v_sold := v_original.quantity_changed;
+  IF v_sold < 0 THEN
+    v_sold := 0 - v_sold;
+  END IF;
+  IF v_returned + p_quantity > v_sold THEN
     RAISE EXCEPTION 'return exceeds the sold quantity';
   END IF;
 
-  SELECT quantity INTO v_quantity FROM public.products
+  SELECT quantity, archived_at INTO v_quantity, v_archived FROM public.products
   WHERE id = v_original.product_id AND business_id = p_business_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'product not found'; END IF;
   v_delta := CASE WHEN p_disposition = 'restock' THEN p_quantity ELSE 0 END;
+  IF v_delta <> 0 AND v_archived IS NOT NULL THEN
+    IF NOT COALESCE(p_reactivate, false) THEN
+      RAISE EXCEPTION 'ARCHIVED_PRODUCT: המוצר בארכיון. יש לאשר החזרה לפעילות לפני השבת המלאי.'
+        USING ERRCODE = 'P0001';
+    END IF;
+    PERFORM public.reactivate_product(v_original.product_id, 'החזרה לפעילות לצורך החזרת לקוח');
+  END IF;
 
   BEGIN
     INSERT INTO public.inventory_actions (
@@ -434,10 +450,10 @@ $customer_return$;
 REVOKE ALL ON FUNCTION public.record_purchase_receipt(uuid, uuid, integer, uuid, numeric, uuid, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_stock_adjustment(uuid, uuid, integer, uuid, text, text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.record_supplier_return(uuid, uuid, uuid, integer, uuid, text, text) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.record_purchase_receipt(uuid, uuid, integer, uuid, numeric, uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_stock_adjustment(uuid, uuid, integer, uuid, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_supplier_return(uuid, uuid, uuid, integer, uuid, text, text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text, boolean) TO authenticated;
 
 COMMIT;

@@ -11,6 +11,9 @@ import { useActiveBusiness } from '@/hooks/useActiveBusiness';
 import { useToast } from '@/hooks/use-toast';
 import { useJournalSuppliers, useMovementJournal, type JournalFilters } from '@/hooks/v2/useMovementJournal';
 import { CUSTOMER_RETURN_READY, recordCustomerReturn, SUPPLIER_RETURN_READY, recordSupplierReturn } from '@/lib/v2/inventoryLifecycle';
+import { reactivationConfirmation, requiresReactivation } from '@/lib/v2/archivedProduct';
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { partialReturnQuantityValid, supplierReturnQuantityValid } from '@/lib/v2/quantityRules';
 import { defaultRange, isValidDay, VAT_RATE, type DayRange } from '@/lib/v2/dashboardMetrics';
 import {
@@ -396,14 +399,13 @@ const CustomerReturnForm: React.FC<{ row: JournalAction; businessId: string }> =
   const [disposition, setDisposition] = React.useState<'restock' | 'damaged'>('restock');
   const [notes, setNotes] = React.useState('');
   const [pending, setPending] = React.useState(false);
+  const [confirmReactivation, setConfirmReactivation] = React.useState(false);
   const requestKey = React.useRef<{ signature: string; key: string } | null>(null);
   const sold = Math.abs(row.quantity_changed);
   const units = Number(quantity);
   const quantityValid = partialReturnQuantityValid(units, sold);
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!CUSTOMER_RETURN_READY || pending) return;
-    if (!quantityValid) return;
+  const submitReturn = async (reactivate: boolean) => {
+    if (!CUSTOMER_RETURN_READY || pending || !quantityValid) return;
     const signature = JSON.stringify({ id: row.id, units, disposition, notes });
     const request = requestKey.current?.signature === signature ? requestKey.current : { signature, key: crypto.randomUUID() };
     requestKey.current = request;
@@ -416,14 +418,24 @@ const CustomerReturnForm: React.FC<{ row: JournalAction; businessId: string }> =
         idempotencyKey: request.key,
         disposition,
         notes,
+        reactivate,
       });
       requestKey.current = null;
+      setConfirmReactivation(false);
       toast({ title: 'החזרת הלקוח נרשמה', description: 'לא נרשם החזר כספי.' });
     } catch (error) {
+      if (disposition === 'restock' && requiresReactivation(error)) {
+        setConfirmReactivation(true);
+        return;
+      }
       toast({ title: 'ההחזרה לא נרשמה', description: error instanceof Error ? error.message : 'המלאי לא שונה.', variant: 'destructive' });
     } finally {
       setPending(false);
     }
+  };
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await submitReturn(false);
   };
   return (
     <form className="mt-4 grid gap-2 border-t border-v2-border pt-3" onSubmit={submit}>
@@ -444,6 +456,18 @@ const CustomerReturnForm: React.FC<{ row: JournalAction; businessId: string }> =
       <button type="submit" className={v2Button.secondary} disabled={!CUSTOMER_RETURN_READY || pending || !quantityValid}>רישום החזרה</button>
       {!quantityValid && <p className="text-xs text-v2-muted">הכמות צריכה להיות מספר שלם בין 1 ל-{sold}.</p>}
       {!CUSTOMER_RETURN_READY && <p className="text-xs text-v2-muted">החזרת הלקוח עדיין כבויה. המלאי לא ישתנה.</p>}
+      <AlertDialog open={confirmReactivation} onOpenChange={setConfirmReactivation}>
+        <AlertDialogContent dir="rtl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>המוצר בארכיון</AlertDialogTitle>
+            <AlertDialogDescription>{reactivationConfirmation}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={pending}>ביטול</AlertDialogCancel>
+            <Button disabled={pending} onClick={() => { void submitReturn(true); }}>{pending ? 'רושם…' : 'אישור החזרה לפעילות'}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </form>
   );
 };

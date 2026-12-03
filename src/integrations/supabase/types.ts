@@ -4829,6 +4829,10 @@ export type Database = {
         Args: { p_product_id: string; p_reason?: string }
         Returns: Json
       }
+      reactivate_product: {
+        Args: { p_product_id: string; p_reason?: string }
+        Returns: Json
+      }
       bi_analytics_yearly: {
         Args: { p_business_id: string; p_year: number }
         Returns: Json
@@ -5423,6 +5427,7 @@ export type Database = {
           p_notes?: string | null
           p_original_action_id: string
           p_quantity: number
+          p_reactivate?: boolean
         }
         Returns: Json
       }
@@ -5520,9 +5525,9 @@ export type Database = {
         Args: { p_business_id: string; p_reservation_id: string }
         Returns: Json
       }
-      reverse_inventory_action: { Args: { p_action_id: string }; Returns: Json }
+      reverse_inventory_action: { Args: { p_action_id: string; p_reactivate?: boolean }; Returns: Json }
       reverse_quick_sale: {
-        Args: { p_business_id: string; p_transaction_id: string }
+        Args: { p_business_id: string; p_reactivate?: boolean; p_transaction_id: string }
         Returns: Json
       }
       save_purchase_order: {

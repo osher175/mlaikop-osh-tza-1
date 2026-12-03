@@ -265,6 +265,7 @@ export async function recordCustomerReturn(input: {
   idempotencyKey: string;
   disposition: CustomerReturnDisposition;
   notes?: string;
+  reactivate?: boolean;
 }): Promise<LifecycleResult> {
   if (!CUSTOMER_RETURN_READY) closed('החזרת לקוח למלאי עדיין כבויה. המלאי לא השתנה.');
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) closed('invalid quantity');
@@ -275,6 +276,7 @@ export async function recordCustomerReturn(input: {
     p_idempotency_key: input.idempotencyKey,
     p_disposition: input.disposition,
     p_notes: input.notes ?? null,
+    p_reactivate: input.reactivate ?? false,
   });
   if (error) throw error;
   return finish(data);

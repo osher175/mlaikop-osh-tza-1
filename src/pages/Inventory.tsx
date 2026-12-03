@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Package, Loader2 } from 'lucide-react';
 import { EditProductDialog } from '@/components/inventory/EditProductDialog';
 import { DeleteProductDialog } from '@/components/inventory/DeleteProductDialog';
+import { ProductArchivePanel } from '@/components/inventory/ProductArchivePanel';
 import { ProductImageViewer } from '@/components/inventory/ProductImageViewer';
 import { ExpirationAlertsPanel } from '@/components/inventory/ExpirationAlertsPanel';
 import { InventoryHeader } from '@/components/inventory/InventoryHeader';
@@ -35,6 +36,7 @@ const LegacyInventory: React.FC = () => {
   const [viewingProductImage, setViewingProductImage] = useState<Product | null>(null);
   const [activeStockFilter, setActiveStockFilter] = useState<StockFilter>('all');
   const [page, setPage] = useState(1);
+  const [catalog, setCatalog] = useState<'active' | 'archive'>('active');
   const navigate = useNavigate();
 
   // Keep typing instant while the server-side query runs debounced
@@ -123,6 +125,11 @@ const LegacyInventory: React.FC = () => {
         <ExpirationAlertsPanel />
 
         {/* שורת החיפוש */}
+        <div className="flex gap-2">
+          <Button variant={catalog === 'active' ? 'default' : 'outline'} onClick={() => setCatalog('active')}>מלאי פעיל</Button>
+          <Button variant={catalog === 'archive' ? 'default' : 'outline'} onClick={() => setCatalog('archive')}>ארכיון</Button>
+        </div>
+
         <MobileSearchBar
           searchTerm={searchTerm}
           onSearchChange={setSearchTerm}
@@ -140,6 +147,15 @@ const LegacyInventory: React.FC = () => {
         />
 
         {/* טבלת המוצרים — מקבלת רשימה שכבר סוננה (מעבר סינון יחיד) */}
+        {catalog === 'archive' ? (
+          <ProductArchivePanel
+            businessId={businessContext.business_id}
+            search={debouncedSearchTerm}
+            canWrite={businessContext.user_role !== 'viewer'}
+            variant="legacy"
+          />
+        ) : (
+        <>
         <InventoryTable
           products={products as unknown as Product[]}
           searchTerm={debouncedSearchTerm}
@@ -178,6 +194,8 @@ const LegacyInventory: React.FC = () => {
             </Button>
           </div>
         </div>
+        </>
+        )}
 
         {/* דיאלוגים */}
         <EditProductDialog
