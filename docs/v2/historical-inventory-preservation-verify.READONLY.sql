@@ -21,8 +21,13 @@ SELECT
   (SELECT COUNT(*) FROM public.products WHERE quantity > 0) AS positive_quantity_products,
   (SELECT COUNT(*) FROM public.inventory_actions) AS inventory_actions,
   (SELECT COUNT(*) FROM public.product_cost_events) AS cost_events,
+  (SELECT COUNT(*) FROM public.product_cost_events WHERE evidence_kind = 'migration_baseline') AS baseline_events,
+  (SELECT COUNT(*) FROM public.product_cost_events WHERE evidence_kind = 'observed_change') AS observed_cost_events,
   (SELECT COUNT(*) FROM public.products WHERE archived_at IS NOT NULL) AS archived_products,
   (SELECT COUNT(*) FROM public.inventory_actions WHERE quantity_before IS NOT NULL) AS spanned_movements;
+
+SELECT position('לא ניתן להעביר לארכיון מוצר עם מלאי רשום' in pg_get_functiondef('public.archive_product(uuid, text)'::regprocedure)) > 0
+  AS archive_rejects_positive_stock;
 
 SELECT has_function_privilege('anon', 'public.archive_product(uuid, text)', 'EXECUTE') AS anon_can_archive,
        has_function_privilege('authenticated', 'public.archive_product(uuid, text)', 'EXECUTE') AS member_can_archive,

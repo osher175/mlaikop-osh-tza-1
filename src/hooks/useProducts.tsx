@@ -235,7 +235,7 @@ export const useProducts = () => {
       queryClient.invalidateQueries({ queryKey: ['bi-analytics'] });
       toast({
         title: "המוצר הועבר לארכיון",
-        description: "המוצר יצא מהמלאי הפעיל. הכמות הרשומה והיסטוריית התנועות נשמרות",
+        description: "המוצר יצא מהמלאי הפעיל. היסטוריית התנועות נשמרת",
       });
     },
     onError: (error: any) => {

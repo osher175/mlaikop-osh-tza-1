@@ -23,11 +23,14 @@ assert.equal(migration.includes('1696'), false);
 assert.equal(migration.includes('66223'), false);
 assert.equal(migration.includes('245345'), false);
 assert.equal(migration.includes('transaction_date'), false);
-assert.equal(migration.split('INSERT INTO public.product_cost_events').length - 1, 1);
-assert.equal(migration.includes("evidence_kind = 'observed_change'"), true);
+assert.equal(migration.split('INSERT INTO public.product_cost_events').length - 1, 2);
+assert.equal(migration.includes("evidence_kind IN ('observed_change', 'migration_baseline')"), true);
+assert.equal(migration.includes("'observed_change'"), true);
+assert.equal(migration.includes("'migration_baseline'"), true);
 assert.equal(migration.includes('product history is preserved'), true);
 assert.equal(migration.includes('historical cost evidence is immutable'), true);
-assert.equal(migration.includes('archived product is not sellable'), true);
+assert.equal(migration.includes('לא ניתן להעביר לארכיון מוצר עם מלאי רשום'), true);
+assert.equal(migration.includes('quantity_before, quantity_after'), true);
 assert.equal(migration.includes('quantity_written_off'), true);
 assert.equal(migration.includes('AND p.archived_at IS NULL'), true);
 
@@ -78,4 +81,6 @@ assert.equal(read('../../../supabase/functions/club-api/catalog.ts').includes('!
 assert.equal(read('../../../supabase/functions/club-api/index.ts').includes('archived_at'), true);
 assert.equal(rollback.includes('archived_at IS NOT NULL'), true);
 assert.equal(rollback.includes('product_cost_events'), true);
+assert.equal(rollback.includes("evidence_kind IS DISTINCT FROM 'migration_baseline'"), true);
 assert.equal(rollback.includes('quantity_before IS NOT NULL'), true);
+assert.equal(read('../../../src/components/inventory/DeleteProductDialog.tsx').includes('התאמת מלאי או החזרה לספק'), true);

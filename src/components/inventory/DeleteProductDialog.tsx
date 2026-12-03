@@ -50,9 +50,7 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
 
       toast({
         title: "המוצר הועבר לארכיון",
-        description: product.quantity > 0
-          ? `המוצר "${product.name}" יצא מהמלאי הפעיל. ${product.quantity} יחידות נשארות רשומות על הכרטיס ואינן נמחקות.`
-          : `המוצר "${product.name}" יצא מהמלאי הפעיל. היסטוריית התנועות נשמרת.`,
+        description: `המוצר "${product.name}" יצא מהמלאי הפעיל. היסטוריית התנועות נשמרת.`,
       });
 
       onProductDeleted();
@@ -61,7 +59,7 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
       console.error('Error deleting product:', error);
       toast({
         title: "שגיאה במחיקת המוצר",
-        description: "אנא נסה שוב",
+        description: error instanceof Error ? error.message : "אנא נסה שוב",
         variant: "destructive",
       });
     }
@@ -73,8 +71,8 @@ export const DeleteProductDialog: React.FC<DeleteProductDialogProps> = ({
         <AlertDialogHeader>
           <AlertDialogTitle>האם אתה בטוח?</AlertDialogTitle>
           <AlertDialogDescription>
-            המוצר "{product?.name}" יועבר לארכיון ולא יוצג במלאי הפעיל.
-            היסטוריית התנועות נשמרת. כמות רשומה נשארת על הכרטיס ואינה נמחקת אוטומטית.
+            המוצר "{product?.name}" יועבר לארכיון רק כאשר הכמות הרשומה היא אפס ואין הזמנת רכש, הזמנת יבוא או שריון פתוחים.
+            אם נשארה כמות, יש לאפס אותה דרך התאמת מלאי או החזרה לספק. הארכיון שומר את זהות המוצר ואת היסטוריית התנועות.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

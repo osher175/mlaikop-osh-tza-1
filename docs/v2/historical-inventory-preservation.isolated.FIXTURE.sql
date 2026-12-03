@@ -78,7 +78,11 @@ CREATE TABLE public.inventory_actions (
   reference_type text,
   reference_id uuid,
   reference_meta jsonb,
-  is_reversal boolean NOT NULL DEFAULT false
+  is_reversal boolean NOT NULL DEFAULT false,
+  reverses_action_id uuid,
+  reversed_at timestamptz,
+  reversed_by uuid,
+  salesperson_employee_id uuid
 );
 
 CREATE TABLE public.product_thresholds (
@@ -173,6 +177,30 @@ INSERT INTO public.products (
   'Active tire', 'ABC', '31000000-0000-0000-0000-000000000031',
   '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
   4, 10, 40, '11000000-0000-0000-0000-000000000011'
+), (
+  '41000000-0000-0000-0000-000000000041',
+  '10000000-0000-0000-0000-000000000001',
+  'Zero cost tire', 'ZERO', '31000000-0000-0000-0000-000000000031',
+  '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
+  0, 0, 20, '11000000-0000-0000-0000-000000000011'
+), (
+  '42000000-0000-0000-0000-000000000042',
+  '10000000-0000-0000-0000-000000000001',
+  'Missing cost tire', 'NULL', '31000000-0000-0000-0000-000000000031',
+  '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
+  0, NULL, 20, '11000000-0000-0000-0000-000000000011'
+), (
+  '43000000-0000-0000-0000-000000000043',
+  '10000000-0000-0000-0000-000000000001',
+  'Negative tire', 'NEG', '31000000-0000-0000-0000-000000000031',
+  '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
+  -2, 5, 20, '11000000-0000-0000-0000-000000000011'
+), (
+  '44000000-0000-0000-0000-000000000044',
+  '10000000-0000-0000-0000-000000000001',
+  'Sale tire', 'SALE', '31000000-0000-0000-0000-000000000031',
+  '32000000-0000-0000-0000-000000000032', '33000000-0000-0000-0000-000000000033',
+  3, 7, 40, '11000000-0000-0000-0000-000000000011'
 );
 
 INSERT INTO public.inventory_actions (
@@ -186,7 +214,78 @@ INSERT INTO public.inventory_actions (
 );
 
 DO $$ BEGIN
+  CREATE TYPE public.app_role AS ENUM ('admin');
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE public.business_users (
+  business_id uuid,
+  user_id uuid,
+  role text,
+  status text
+);
+
+CREATE OR REPLACE FUNCTION public.has_role(p_user uuid, p_role public.app_role)
+RETURNS boolean
+LANGUAGE sql STABLE AS $$ SELECT false $$;
+
+CREATE TABLE public.employees (
+  id uuid PRIMARY KEY,
+  business_id uuid NOT NULL,
+  is_active boolean NOT NULL
+);
+
+INSERT INTO public.employees (id, business_id, is_active) VALUES
+  ('51000000-0000-0000-0000-000000000051', '10000000-0000-0000-0000-000000000001', true);
+
+CREATE TABLE public.sale_transactions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id uuid NOT NULL,
+  idempotency_key uuid NOT NULL,
+  salesperson_employee_id uuid,
+  notes text,
+  vat_rate numeric,
+  created_by uuid,
+  line_count integer,
+  units_total integer,
+  revenue_gross_ils numeric,
+  revenue_net_ils numeric,
+  vat_amount_ils numeric,
+  known_cost_ex_vat_ils numeric,
+  cost_known_lines integer,
+  status text NOT NULL DEFAULT 'completed',
+  reversed_at timestamptz,
+  reversed_by uuid,
+  UNIQUE (business_id, idempotency_key)
+);
+
+CREATE TABLE public.sale_lines (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  business_id uuid NOT NULL,
+  transaction_id uuid NOT NULL,
+  product_id uuid NOT NULL,
+  position integer,
+  quantity integer,
+  unit_price_gross_ils numeric,
+  list_unit_gross_ils numeric,
+  discount_ils numeric,
+  discount_percent numeric,
+  vat_rate numeric,
+  unit_cost_ils numeric,
+  line_revenue_gross_ils numeric,
+  line_revenue_net_ils numeric,
+  line_vat_ils numeric,
+  line_cost_ex_vat_ils numeric,
+  inventory_action_id uuid,
+  axle text
+);
+
+DO $$ BEGIN
   CREATE ROLE anon NOLOGIN;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+DO $$ BEGIN
+  CREATE ROLE service_role NOLOGIN;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 DO $$ BEGIN

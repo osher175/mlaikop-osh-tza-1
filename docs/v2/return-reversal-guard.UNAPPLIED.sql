@@ -27,6 +27,7 @@ DECLARE
   v_is_member BOOLEAN;
   v_is_admin BOOLEAN;
   v_new_qty INTEGER;
+  v_before INTEGER;
   v_reversal_id UUID;
 BEGIN
   IF v_user IS NULL THEN
@@ -74,26 +75,35 @@ BEGIN
     RAISE EXCEPTION 'full reversal is closed after a partial return' USING ERRCODE = '23514';
   END IF;
 
-  UPDATE public.products
-    SET quantity = quantity - v_action.quantity_changed,
-        updated_at = now()
-    WHERE id = v_action.product_id AND business_id = v_action.business_id
-    RETURNING quantity INTO v_new_qty;
+  SELECT quantity INTO v_before
+  FROM public.products
+  WHERE id = v_action.product_id AND business_id = v_action.business_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Product not found';
+  END IF;
+  v_new_qty := v_before - v_action.quantity_changed;
 
   INSERT INTO public.inventory_actions (
     business_id, user_id, product_id, action_type, quantity_changed,
     currency, sale_total_ils, sale_unit_ils, list_unit_ils, discount_ils, discount_percent,
     cost_snapshot_ils, notes, timestamp,
-    is_reversal, reverses_action_id
+    is_reversal, reverses_action_id, quantity_before, quantity_after, reference_meta
   ) VALUES (
     v_action.business_id, v_user, v_action.product_id, v_action.action_type,
     -v_action.quantity_changed,
     v_action.currency, v_action.sale_total_ils, v_action.sale_unit_ils, v_action.list_unit_ils,
     v_action.discount_ils, v_action.discount_percent, v_action.cost_snapshot_ils,
     'ביטול פעולה', now(),
-    true, v_action.id
+    true, v_action.id, v_before, v_new_qty,
+    jsonb_build_object('stock_before', v_before, 'stock_after', v_new_qty)
   )
   RETURNING id INTO v_reversal_id;
+
+  UPDATE public.products
+    SET quantity = v_new_qty,
+        updated_at = now()
+    WHERE id = v_action.product_id AND business_id = v_action.business_id;
 
   UPDATE public.inventory_actions
     SET reversed_at = now(), reversed_by = v_user
@@ -120,6 +130,7 @@ DECLARE
   v_created_by uuid;
   v_allowed boolean;
   v_line record;
+  v_before integer;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501';
@@ -197,13 +208,30 @@ BEGIN
     WHERE transaction_id = p_transaction_id AND business_id = p_business_id
     ORDER BY position
   LOOP
-    UPDATE public.products
-    SET quantity = quantity + v_line.quantity,
-        updated_at = now()
-    WHERE id = v_line.product_id AND business_id = p_business_id;
+    SELECT quantity INTO v_before
+    FROM public.products
+    WHERE id = v_line.product_id AND business_id = p_business_id
+    FOR UPDATE;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'product missing; reversal aborted';
     END IF;
+
+    INSERT INTO public.inventory_actions (
+      business_id, user_id, product_id, action_type, quantity_changed, currency,
+      cost_snapshot_ils, notes, timestamp, reference_type, reference_id, source,
+      is_reversal, reverses_action_id, quantity_before, quantity_after, reference_meta
+    ) VALUES (
+      p_business_id, v_uid, v_line.product_id, 'sale', v_line.quantity, 'ILS',
+      v_line.unit_cost_ils, 'quick sale reversal', now(),
+      'sale_transaction', p_transaction_id, 'sale_transaction',
+      true, v_line.inventory_action_id, v_before, v_before + v_line.quantity,
+      jsonb_build_object('stock_before', v_before, 'stock_after', v_before + v_line.quantity)
+    );
+
+    UPDATE public.products
+    SET quantity = v_before + v_line.quantity,
+        updated_at = now()
+    WHERE id = v_line.product_id AND business_id = p_business_id;
 
     UPDATE public.inventory_actions
     SET reversed_at = now(),
@@ -216,17 +244,6 @@ BEGIN
     IF NOT FOUND THEN
       RAISE EXCEPTION 'sale movement missing; reversal aborted';
     END IF;
-
-    INSERT INTO public.inventory_actions (
-      business_id, user_id, product_id, action_type, quantity_changed, currency,
-      cost_snapshot_ils, notes, timestamp, reference_type, reference_id, source,
-      is_reversal, reverses_action_id
-    ) VALUES (
-      p_business_id, v_uid, v_line.product_id, 'sale', v_line.quantity, 'ILS',
-      v_line.unit_cost_ils, 'quick sale reversal', now(),
-      'sale_transaction', p_transaction_id, 'sale_transaction',
-      true, v_line.inventory_action_id
-    );
   END LOOP;
 
   UPDATE public.sale_transactions

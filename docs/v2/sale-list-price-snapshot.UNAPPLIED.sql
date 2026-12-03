@@ -265,23 +265,31 @@ BEGIN
     v_line_vat := (v_item->>'line_vat')::numeric;
     v_line_cost := (v_item->>'line_cost')::numeric;
 
-    UPDATE public.products
-    SET quantity = quantity - v_qty, updated_at = now()
-    WHERE id = v_product AND business_id = p_business_id AND quantity >= v_qty;
-    IF NOT FOUND THEN
+    SELECT quantity INTO v_stock
+    FROM public.products
+    WHERE id = v_product AND business_id = p_business_id
+    FOR UPDATE;
+    IF v_stock IS NULL OR v_stock < v_qty THEN
       RAISE EXCEPTION 'insufficient stock' USING ERRCODE = '23514';
     END IF;
 
     INSERT INTO public.inventory_actions (
       business_id, user_id, product_id, action_type, quantity_changed, currency,
       cost_snapshot_ils, sale_unit_ils, list_unit_ils, discount_ils, discount_percent,
-      notes, timestamp, reference_type, reference_id, source, is_reversal
+      notes, timestamp, reference_type, reference_id, source, is_reversal,
+      quantity_before, quantity_after, reference_meta
     ) VALUES (
       p_business_id, v_uid, v_product, 'sale', -v_qty, 'ILS',
       v_cost, v_price, v_list, v_discount, v_discount_percent,
-      'quick sale', now(), 'sale_transaction', v_txn, 'sale_transaction', false
+      'quick sale', now(), 'sale_transaction', v_txn, 'sale_transaction', false,
+      v_stock, v_stock - v_qty,
+      jsonb_build_object('stock_before', v_stock, 'stock_after', v_stock - v_qty)
     )
     RETURNING id INTO v_action;
+
+    UPDATE public.products
+    SET quantity = v_stock - v_qty, updated_at = now()
+    WHERE id = v_product AND business_id = p_business_id;
 
     INSERT INTO public.sale_lines (
       business_id, transaction_id, product_id, position, quantity,

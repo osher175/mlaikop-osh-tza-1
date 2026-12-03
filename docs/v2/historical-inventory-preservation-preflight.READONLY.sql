@@ -19,6 +19,10 @@ WHERE n.nspname = 'public'
 SELECT
   (SELECT COUNT(*) FROM public.products) AS products,
   (SELECT COUNT(*) FROM public.products WHERE quantity > 0) AS positive_quantity_products,
+  (SELECT COUNT(*) FROM public.products WHERE quantity < 0) AS negative_quantity_products,
+  (SELECT COUNT(*) FROM public.products WHERE quantity = 0) AS zero_quantity_products,
+  (SELECT COUNT(*) FROM public.products WHERE cost IS NULL) AS missing_cost_products,
+  (SELECT COUNT(*) FROM public.products WHERE cost = 0) AS zero_cost_products,
   (SELECT COUNT(*) FROM public.inventory_actions) AS inventory_actions,
   (SELECT COUNT(*) FROM public.audit_logs WHERE target_type = 'product') AS product_audit_rows;
 

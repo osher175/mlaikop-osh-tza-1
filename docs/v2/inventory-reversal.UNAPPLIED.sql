@@ -198,25 +198,26 @@ BEGIN
       v_current_qty, v_action.quantity_changed;
   END IF;
 
-  UPDATE public.products
-    SET quantity = v_new_qty,
-        updated_at = now()
-    WHERE id = v_action.product_id AND business_id = v_action.business_id;
-
   INSERT INTO public.inventory_actions (
     business_id, user_id, product_id, action_type, quantity_changed,
     currency, sale_total_ils, sale_unit_ils, list_unit_ils, discount_ils, discount_percent,
     cost_snapshot_ils, notes, timestamp,
-    is_reversal, reverses_action_id
+    is_reversal, reverses_action_id, quantity_before, quantity_after, reference_meta
   ) VALUES (
     v_action.business_id, v_user, v_action.product_id, v_action.action_type,
     -v_action.quantity_changed,
     v_action.currency, v_action.sale_total_ils, v_action.sale_unit_ils, v_action.list_unit_ils,
     v_action.discount_ils, v_action.discount_percent, v_action.cost_snapshot_ils,
     'ביטול פעולה', now(),
-    true, v_action.id
+    true, v_action.id, v_current_qty, v_new_qty,
+    jsonb_build_object('stock_before', v_current_qty, 'stock_after', v_new_qty)
   )
   RETURNING id INTO v_reversal_id;
+
+  UPDATE public.products
+    SET quantity = v_new_qty,
+        updated_at = now()
+    WHERE id = v_action.product_id AND business_id = v_action.business_id;
 
   UPDATE public.inventory_actions
     SET reversed_at = now(), reversed_by = v_user
@@ -378,7 +379,8 @@ BEGIN
       id, business_id, user_id, product_id, action_type, quantity_changed, currency,
       sale_total_ils, sale_unit_ils, list_unit_ils, discount_ils, discount_percent, cost_snapshot_ils,
       purchase_unit_ils, purchase_total_ils, supplier_id, notes, timestamp,
-      source, reference_type, reference_id, reference_meta
+      source, reference_type, reference_id, reference_meta,
+      quantity_before, quantity_after
     ) VALUES (
       gen_random_uuid(), p_business_id, v_actor, p_product_id, p_action_type, p_quantity_changed, 'ILS',
       CASE WHEN p_action_type = 'remove' THEN p_sale_total_ils ELSE NULL END,
@@ -391,7 +393,8 @@ BEGIN
       CASE WHEN p_action_type = 'add' THEN p_purchase_total_ils ELSE NULL END,
       CASE WHEN p_action_type = 'add' THEN p_supplier_id ELSE NULL END,
       p_notes, now(),
-      p_source, p_reference_type, p_reference_id, p_reference_meta
+      p_source, p_reference_type, p_reference_id, p_reference_meta,
+      v_current_quantity, v_new_quantity
     )
     RETURNING id INTO v_action_id;
   EXCEPTION
@@ -416,11 +419,19 @@ BEGIN
       );
   END;
 
+  PERFORM set_config('mlaiko.cost_source', CASE WHEN p_action_type = 'add' THEN 'inventory_purchase' ELSE 'inventory_transaction' END, true);
+  PERFORM set_config('mlaiko.cost_reference_type', COALESCE(p_reference_type, ''), true);
+  PERFORM set_config('mlaiko.cost_reference_id', COALESCE(p_reference_id::text, ''), true);
+
   UPDATE public.products
   SET quantity = v_new_quantity,
       cost = v_new_cost,
       updated_at = now()
   WHERE id = p_product_id AND business_id = p_business_id;
+
+  PERFORM set_config('mlaiko.cost_source', '', true);
+  PERFORM set_config('mlaiko.cost_reference_type', '', true);
+  PERFORM set_config('mlaiko.cost_reference_id', '', true);
 
   v_result := jsonb_build_object(
     'success', true,

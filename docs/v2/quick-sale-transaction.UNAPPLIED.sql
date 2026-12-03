@@ -277,23 +277,31 @@ BEGIN
     WHERE id = v_product AND business_id = p_business_id;
     -- NULL stays unknown. A stored zero stays zero. Do not coerce NULL to 0.
 
-    UPDATE public.products
-    SET quantity = quantity - v_qty, updated_at = now()
-    WHERE id = v_product AND business_id = p_business_id AND quantity >= v_qty;
-    IF NOT FOUND THEN
+    SELECT quantity INTO v_stock
+    FROM public.products
+    WHERE id = v_product AND business_id = p_business_id
+    FOR UPDATE;
+    IF v_stock IS NULL OR v_stock < v_qty THEN
       RAISE EXCEPTION 'insufficient stock' USING ERRCODE = '23514';
     END IF;
 
     INSERT INTO public.inventory_actions (
       business_id, user_id, product_id, action_type, quantity_changed, currency,
       cost_snapshot_ils, sale_unit_ils, list_unit_ils, notes, timestamp,
-      reference_type, reference_id, source
+      reference_type, reference_id, source,
+      quantity_before, quantity_after, reference_meta
     ) VALUES (
       p_business_id, v_uid, v_product, 'sale', -v_qty, 'ILS',
       v_cost, v_price, v_price, 'quick sale', now(),
-      'sale_transaction', v_txn, 'sale_transaction'
+      'sale_transaction', v_txn, 'sale_transaction',
+      v_stock, v_stock - v_qty,
+      jsonb_build_object('stock_before', v_stock, 'stock_after', v_stock - v_qty)
     )
     RETURNING id INTO v_action;
+
+    UPDATE public.products
+    SET quantity = v_stock - v_qty, updated_at = now()
+    WHERE id = v_product AND business_id = p_business_id;
 
     INSERT INTO public.sale_lines (
       business_id, transaction_id, product_id, position, quantity,
@@ -318,6 +326,7 @@ DECLARE
   v_uid uuid := auth.uid();
   v_status text;
   v_line record;
+  v_before integer;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'authentication required' USING ERRCODE = '42501';
@@ -352,23 +361,29 @@ BEGIN
     WHERE transaction_id = p_transaction_id AND business_id = p_business_id
     ORDER BY position
   LOOP
+    SELECT quantity INTO v_before
+    FROM public.products
+    WHERE id = v_line.product_id AND business_id = p_business_id
+    FOR UPDATE;
+
+    INSERT INTO public.inventory_actions (
+      business_id, user_id, product_id, action_type, quantity_changed, currency,
+      notes, timestamp, reference_type, reference_id, source,
+      is_reversal, reverses_action_id, quantity_before, quantity_after, reference_meta
+    ) VALUES (
+      p_business_id, v_uid, v_line.product_id, 'sale', v_line.quantity, 'ILS',
+      'quick sale reversal', now(), 'sale_transaction', p_transaction_id, 'sale_transaction',
+      true, v_line.inventory_action_id, v_before, v_before + v_line.quantity,
+      jsonb_build_object('stock_before', v_before, 'stock_after', v_before + v_line.quantity)
+    );
+
     UPDATE public.products
-    SET quantity = quantity + v_line.quantity, updated_at = now()
+    SET quantity = v_before + v_line.quantity, updated_at = now()
     WHERE id = v_line.product_id AND business_id = p_business_id;
 
     UPDATE public.inventory_actions
     SET reversed_at = now(), reversed_by = v_uid
     WHERE id = v_line.inventory_action_id AND business_id = p_business_id AND reversed_at IS NULL;
-
-    INSERT INTO public.inventory_actions (
-      business_id, user_id, product_id, action_type, quantity_changed, currency,
-      notes, timestamp, reference_type, reference_id, source,
-      is_reversal, reverses_action_id
-    ) VALUES (
-      p_business_id, v_uid, v_line.product_id, 'sale', v_line.quantity, 'ILS',
-      'quick sale reversal', now(), 'sale_transaction', p_transaction_id, 'sale_transaction',
-      true, v_line.inventory_action_id
-    );
   END LOOP;
 
   UPDATE public.sale_transactions

@@ -193,14 +193,17 @@ BEGIN
       business_id, user_id, product_id, action_type, quantity_changed, currency,
       sale_total_ils, sale_unit_ils, list_unit_ils, cost_snapshot_ils,
       discount_ils, discount_percent, notes, timestamp,
-      salesperson_employee_id, source, reference_type, reference_id, is_reversal
+      salesperson_employee_id, source, reference_type, reference_id, is_reversal,
+      quantity_before, quantity_after, reference_meta
     ) VALUES (
       p_business_id, v_uid, p_product_id, 'sale', -p_quantity, 'ILS',
       p_sale_total_ils, p_sale_total_ils / p_quantity, v_price, v_cost,
       v_discount, v_discount_percent,
       COALESCE(NULLIF(btrim(p_notes), ''), 'מכירה של ' || p_quantity::text || ' יחידות'),
       now(),
-      p_salesperson_employee_id, 'legacy_sale', 'legacy_sale_request', p_idempotency_key, false
+      p_salesperson_employee_id, 'legacy_sale', 'legacy_sale_request', p_idempotency_key, false,
+      v_quantity, v_quantity - p_quantity,
+      jsonb_build_object('stock_before', v_quantity, 'stock_after', v_quantity - p_quantity)
     )
     RETURNING id INTO v_action_id;
 
