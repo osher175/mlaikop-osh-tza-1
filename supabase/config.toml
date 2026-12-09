@@ -63,4 +63,7 @@ verify_jwt = false
 [functions.club-api]
 verify_jwt = false
 
+[functions.historical-inventory-report]
+verify_jwt = true
+
 

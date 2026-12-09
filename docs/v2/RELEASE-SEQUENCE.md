@@ -15,9 +15,13 @@ Do not run these again:
 - `docs/v2/production-upgrade/03_sale_functions.additive.sql`
 - `docs/v2/salesperson-required-a.additive.sql`
 - `docs/v2/inventory-reversal.UNAPPLIED.sql` (applied once; the filename is historical)
+- `docs/v2/historical-inventory-preservation.UNAPPLIED.sql` (applied once on 2026-12-09 by the owner in the SQL editor; the filename is historical). SHA-256 `690327C10272DA6AF57ACAAE85ACAE9A93D13966832F5A52888035EAFCAD283F`. Record: `docs/v2/HI1-production-closeout.md`. A second run is refused by the pre-HI.1 fingerprint guard and must not be attempted. Do not copy this file into `supabase/migrations`.
+- `docs/v2/historical-inventory-report.UNAPPLIED.sql` (applied once on 2026-12-09 by the owner in the SQL editor; the filename is historical). SHA-256 `AC7747DF9ECFD3343D4D30AB7328E50DDF806105D82E8B3D6A2111E6BB9F3CFB`. A second run aborts because the report functions already exist. Do not run it again. Do not copy it into `supabase/migrations`.
 
 ## Do not apply
 
+- `docs/v2/historical-inventory-preservation-rollback.UNAPPLIED.sql` (recovery file only). It was not run in production. After the first archive, reactivation audit, non-baseline cost event, or stored quantity span, it refuses and leaves HI.1 in place. Before any of those, it would remove HI.1, so it is not a routine next step.
+- `docs/v2/historical-inventory-report-rollback.UNAPPLIED.sql` (recovery file only). It was not run in production. It drops only the three HI.3 report functions. SHA-256 `7D88A8399718D6D482B1E1B37B529A71C75C77786036E00FBDE7A29E2F77F438`.
 - `docs/v2/quick-sale-transaction.UNAPPLIED.sql`
 - `docs/v2/employee-sales-attribution.UNAPPLIED.sql`
 - `docs/v2/salesperson-required.UNAPPLIED.sql`
@@ -121,5 +125,19 @@ A sale of 4 from quantity 10, followed by a return of 4, ended at 10. The follow
 For one dedicated business, the hand calculation was revenue 413 and ex-VAT profit 230 before considering the cancelled sale: employee A 295 and 170 across a mixed sale and a second sale, employee B 118 and 60. VAT was 63. After B was cancelled, the report was 295, profit 170, VAT 45, and B was absent. A legacy sale then brought the business to 413 and 230. Those figures matched the stored sale lines plus the legacy row. A customer return restored one unit and left revenue and profit at 413 and 230, with `customer_return_units` 1. A window two days earlier returned revenue 0 and profit null. The other business received 403. `reports_aggregate` gross profit for the same window was 230. Its `total_value` remains the older receipt figure and is not the profit result.
 
 Production read: the purchase action type is already allowed, `can_access_business_analytics` already exists, and `post_purchase_receipt` already exists. `authenticated` does not have `EXECUTE` on that receipt function. The isolated test grant stays out of the production sequence.
+
+## HI.3 historical inventory report — installed, not accepted
+
+The owner installed this on 9 December 2026 after confirming a backup. It does not replay HI.1 and it does not write product, movement, audit, or cost rows. Do not run the SQL again.
+
+Production results:
+
+- Preflight `docs/v2/historical-inventory-report-preflight.READONLY.sql`: PASS, 52/52. SHA-256 `900D37BB6C2D50CBB2C0069EC0F4AE8FF423EEF48B828E2F80CD3AD5AF3AB1D8`.
+- Migration `docs/v2/historical-inventory-report.UNAPPLIED.sql`: success, no rows returned. SHA-256 `AC7747DF9ECFD3343D4D30AB7328E50DDF806105D82E8B3D6A2111E6BB9F3CFB`.
+- Verification `docs/v2/historical-inventory-report-verify.READONLY.sql`: PASS, 22/22. `authenticated_execute` true. `anon_execute` false. `public_execute` false. `service_role_execute` false. `reasons` empty. SHA-256 `32D9181BC6CDB1E35077C1C1F6FAC1E09E35C8B65CE1680D031F8F657FC02FE8`.
+
+This is structural verification of the installed functions. It is not functional production acceptance. No historical report has been generated in production, and no Excel file has been exported from one.
+
+The edge function `historical-inventory-report` is the next deploy. Keep `verify_jwt = true`. It uses the caller JWT and the anon key. It must not use the service role to read evidence. Publishing the client that contains `/reports/historical` stays a separate Lovable step. The acceptance gate is an authorized Lovable Preview that generates the report for 2025-12-31 and exports that same report to Excel before Publish.
 
 A customer return does not reduce revenue. The return row records `financial_refund` false, so the original sale remains until a reversal. Reversal after a return is closed. Reversing only the units that were not returned is not available, because the current reversal functions restore the whole movement. Dropping the new triggers would reopen the double credit. Narrowing the import event check after a shortage event has been stored will fail while that row exists.

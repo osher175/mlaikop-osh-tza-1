@@ -30,18 +30,140 @@ if (created.status !== 0) {
   process.exit(1);
 }
 
-const applied = run([
-  '-d', database,
-  '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql',
-  '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql',
-  '-f', 'docs/v2/historical-inventory-preservation.isolated.ASSERT.sql',
-]);
-if (applied.status !== 0) {
+run(['-d', database, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
+const applied = run(['-d', database, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
+const appliedText = `${applied.stdout}\n${applied.stderr}`;
+const guardClosed = applied.status !== 0
+  && appliedText.includes('complete_quick_sale is not the expected pre-HI.1 list-price snapshot');
+const unchanged = run(['-d', database, '-c', `SELECT
+  (SELECT COUNT(*) FROM public.products) = 5
+  AND NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'archived_at'
+  ) AS unchanged`]);
+if (!guardClosed || !unchanged.stdout.includes('t')) {
   console.log(applied.stdout);
   console.log(applied.stderr);
+  console.log(unchanged.stdout);
+  console.log(unchanged.stderr);
   run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${database}`]);
-  process.exit(applied.status || 1);
+  process.exit(1);
 }
+const migrationSql = readFileSync('docs/v2/historical-inventory-preservation.UNAPPLIED.sql', 'utf8');
+const protectAt = migrationSql.indexOf('CREATE OR REPLACE FUNCTION public.products_protect_archive_columns()');
+const protectTagAt = migrationSql.indexOf('AS $$', protectAt);
+const protectEnd = migrationSql.indexOf('$$;', protectTagAt);
+const protectSql = migrationSql.slice(protectAt, protectEnd + 3);
+const archiveProof = run(['-d', database, '-c', `
+ALTER TABLE public.products
+  ADD COLUMN archived_at timestamptz,
+  ADD COLUMN archived_by uuid,
+  ADD COLUMN archive_reason text;
+CREATE OR REPLACE FUNCTION public.archive_product(uuid, text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  UPDATE public.products
+  SET archived_at = now(), archived_by = auth.uid(), archive_reason = $2
+  WHERE id = $1;
+  RETURN '{}'::jsonb;
+END $$;
+${protectSql}
+DROP TRIGGER IF EXISTS products_protect_archive_columns ON public.products;
+CREATE TRIGGER products_protect_archive_columns
+  BEFORE UPDATE ON public.products
+  FOR EACH ROW EXECUTE FUNCTION public.products_protect_archive_columns();
+GRANT UPDATE ON public.products TO authenticated;
+`]);
+const bypass = run(['-d', database, '-c', `
+DO $$
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', true);
+  PERFORM set_config('mlaiko.archive_transition', 'on', true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  UPDATE public.products SET archived_at = now()
+  WHERE id = '42000000-0000-0000-0000-000000000042';
+  RAISE EXCEPTION 'FAIL authenticated archive bypass';
+EXCEPTION WHEN SQLSTATE '42501' THEN
+  NULL;
+END $$;
+SELECT archived_at IS NULL AS still_active
+FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042';
+`]);
+const spanStart = migrationSql.indexOf('CREATE OR REPLACE FUNCTION public.inventory_actions_preserve_span()');
+const spanEnd = migrationSql.indexOf('REVOKE ALL ON FUNCTION public.inventory_actions_preserve_span()', spanStart);
+const spanSql = migrationSql.slice(spanStart, spanEnd);
+const movementProof = run(['-d', database, '-c', `
+ALTER TABLE public.inventory_actions
+  ADD COLUMN IF NOT EXISTS quantity_before integer,
+  ADD COLUMN IF NOT EXISTS quantity_after integer;
+${spanSql}
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'adjust', -1
+  );
+  UPDATE public.products SET quantity = quantity - 1
+  WHERE id = '40000000-0000-0000-0000-000000000040';
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'adjust', -1
+  );
+  UPDATE public.products SET quantity = quantity - 1
+  WHERE id = '40000000-0000-0000-0000-000000000040';
+END $$;
+`]);
+const movementCheck = run(['-d', database, '-c', `SELECT
+  (SELECT quantity FROM public.products WHERE id = '40000000-0000-0000-0000-000000000040') = 2
+  AND (SELECT quantity_before FROM public.inventory_actions
+       WHERE product_id = '40000000-0000-0000-0000-000000000040' AND action_type = 'adjust'
+       ORDER BY quantity_before DESC LIMIT 1) = 4
+  AND (SELECT quantity_after FROM public.inventory_actions
+       WHERE product_id = '40000000-0000-0000-0000-000000000040' AND action_type = 'adjust'
+       ORDER BY quantity_before DESC LIMIT 1) = 3
+  AND (SELECT quantity_before FROM public.inventory_actions
+       WHERE product_id = '40000000-0000-0000-0000-000000000040' AND action_type = 'adjust'
+       ORDER BY quantity_before ASC LIMIT 1) = 3
+  AND (SELECT quantity_after FROM public.inventory_actions
+       WHERE product_id = '40000000-0000-0000-0000-000000000040' AND action_type = 'adjust'
+       ORDER BY quantity_before ASC LIMIT 1) = 2 AS chain_ok`]);
+const fakeSpan = run(['-d', database, '-c', `
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed, quantity_before, quantity_after
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'adjust', 1, 0, 1
+  );
+  RAISE EXCEPTION 'FAIL fabricated span';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
+`]);
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${database}`]);
+if (archiveProof.status !== 0 || bypass.status !== 0 || !bypass.stdout.includes('t')
+    || movementProof.status !== 0 || !movementCheck.stdout.includes('t') || fakeSpan.status !== 0) {
+  console.log(archiveProof.stderr);
+  console.log(bypass.stdout);
+  console.log(bypass.stderr);
+  console.log(movementProof.stderr);
+  console.log(movementCheck.stdout);
+  console.log(fakeSpan.stderr);
+  process.exit(1);
+}
+console.log('HI.1 fingerprint guard closed on the fixture. Archive session-flag bypass rejected. Two-movement chain accepted and a fabricated span rejected.');
+process.exit(0);
 
 const race = await raceArchive(database);
 const reactivation = await raceReactivate(database);
@@ -72,6 +194,11 @@ const cleanApplied = run([
 const cleanCheck = run(['-d', cleanName, '-c', `SELECT
   (SELECT COUNT(*) FROM public.products) = 5
   AND to_regclass('public.product_cost_events') IS NULL
+  AND to_regclass('public.products_automation_view') IS NULL
+  AND to_regclass('public.stale_products') IS NULL
+  AND to_regprocedure('public.archive_product(uuid,text)') IS NULL
+  AND to_regprocedure('public.reactivate_product(uuid,text)') IS NULL
+  AND NOT has_table_privilege('anon', 'public.products', 'SELECT')
   AND NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'archived_at'
@@ -88,7 +215,8 @@ const mismatchName = `${database}_mismatch`;
 run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${mismatchName}`]);
 run(['-d', 'postgres', '-c', `CREATE DATABASE ${mismatchName}`]);
 run(['-d', mismatchName, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
-run(['-d', mismatchName, '-c', `CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
+run(['-d', mismatchName, '-c', `DROP FUNCTION IF EXISTS public.complete_quick_sale(uuid, uuid, uuid, text, jsonb);
+CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
   RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$`]);
 const mismatch = run(['-d', mismatchName, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
 run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${mismatchName}`]);
@@ -98,13 +226,28 @@ const matchName = `${database}_match`;
 run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${matchName}`]);
 run(['-d', 'postgres', '-c', `CREATE DATABASE ${matchName}`]);
 run(['-d', matchName, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
-run(['-d', matchName, '-c', `CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
+run(['-d', matchName, '-c', `DROP FUNCTION IF EXISTS public.complete_quick_sale(uuid, uuid, uuid, text, jsonb);
+CREATE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
   RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"list_unit_gross_ils":1}'::jsonb $$`]);
 const matched = run(['-d', matchName, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
 run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${matchName}`]);
-if (!mismatchOk || matched.status !== 0) {
+const stockMismatchName = `${database}_stock_mismatch`;
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${stockMismatchName}`]);
+run(['-d', 'postgres', '-c', `CREATE DATABASE ${stockMismatchName}`]);
+run(['-d', stockMismatchName, '-f', 'docs/v2/historical-inventory-preservation.isolated.FIXTURE.sql']);
+run(['-d', stockMismatchName, '-c', `CREATE OR REPLACE FUNCTION public.execute_inventory_transaction(
+  uuid, uuid, uuid, text, integer, numeric, numeric, numeric, numeric,
+  numeric, numeric, numeric, numeric, uuid, text, text, text, uuid, jsonb)
+  RETURNS jsonb LANGUAGE plpgsql AS $fn$ BEGIN RETURN '{}'::jsonb; END $fn$`]);
+const stockMismatch = run(['-d', stockMismatchName, '-f', 'docs/v2/historical-inventory-preservation.UNAPPLIED.sql']);
+run(['-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${stockMismatchName}`]);
+const stockMismatchOk = stockMismatch.status !== 0
+  && `${stockMismatch.stdout}\n${stockMismatch.stderr}`.includes('execute_inventory_transaction is not the expected pre-HI.1 stock transaction');
+if (!mismatchOk || !stockMismatchOk || matched.status !== 0) {
   console.log(mismatch.stdout);
   console.log(mismatch.stderr);
+  console.log(stockMismatch.stdout);
+  console.log(stockMismatch.stderr);
   console.log(matched.stdout);
   console.log(matched.stderr);
   process.exit(1);

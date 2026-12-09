@@ -1,5 +1,6 @@
 -- Assertions for the disposable HI.1 database. A failed check raises.
 \set ON_ERROR_STOP on
+SELECT set_config('request.jwt.claim.sub', '11000000-0000-0000-0000-000000000011', false);
 
 DO $$
 BEGIN
@@ -21,8 +22,29 @@ BEGIN
   IF (SELECT source FROM public.product_cost_events WHERE product_id = '40000000-0000-0000-0000-000000000040') <> 'migration_baseline' THEN
     RAISE EXCEPTION 'FAIL baseline source';
   END IF;
-  IF (SELECT quantity_before FROM public.inventory_actions WHERE id = '50000000-0000-0000-0000-000000000050') IS NOT NULL THEN
+  IF (SELECT quantity_before FROM public.inventory_actions WHERE id = '50000000-0000-0000-0000-000000000050') IS NOT NULL
+     OR (SELECT quantity_changed FROM public.inventory_actions WHERE id = '50000000-0000-0000-0000-000000000050') <> 4
+     OR (SELECT notes FROM public.inventory_actions WHERE id = '50000000-0000-0000-0000-000000000050') <> 'opening' THEN
     RAISE EXCEPTION 'FAIL an existing movement was rewritten';
+  END IF;
+  IF (SELECT quantity FROM public.products WHERE id = '40000000-0000-0000-0000-000000000040') <> 4
+     OR (SELECT cost FROM public.products WHERE id = '40000000-0000-0000-0000-000000000040') <> 10
+     OR (SELECT quantity FROM public.products WHERE id = '41000000-0000-0000-0000-000000000041') <> 0
+     OR (SELECT cost FROM public.products WHERE id = '41000000-0000-0000-0000-000000000041') <> 0
+     OR (SELECT quantity FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') <> 0
+     OR (SELECT cost FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = '43000000-0000-0000-0000-000000000043') <> -2
+     OR (SELECT cost FROM public.products WHERE id = '43000000-0000-0000-0000-000000000043') <> 5
+     OR (SELECT quantity FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') <> 3
+     OR (SELECT cost FROM public.products WHERE id = '44000000-0000-0000-0000-000000000044') <> 7 THEN
+    RAISE EXCEPTION 'FAIL migration changed an existing quantity or cost';
+  END IF;
+  IF to_regclass('public.products_automation_view') IS NOT NULL
+     OR to_regclass('public.stale_products') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL a deprecated view was recreated';
+  END IF;
+  IF (SELECT previous_cost FROM public.product_cost_events WHERE product_id = '40000000-0000-0000-0000-000000000040') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL baseline was stored as an acquisition cost';
   END IF;
   IF (SELECT confdeltype FROM pg_constraint WHERE conname = 'inventory_actions_product_id_fkey') <> 'r' THEN
     RAISE EXCEPTION 'FAIL ledger foreign key is not RESTRICT';
@@ -44,6 +66,133 @@ BEGIN
   END IF;
   IF (SELECT COUNT(*) FROM public.inventory_actions WHERE product_id = '40000000-0000-0000-0000-000000000040') <> 1 THEN
     RAISE EXCEPTION 'FAIL historical movement was lost';
+  END IF;
+END $$;
+
+GRANT UPDATE ON public.products TO authenticated;
+DO $$
+BEGIN
+  -- The migration owner is allowed through the archive function. The boundary
+  -- is an authenticated session, which cannot become that owner.
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  UPDATE public.products
+  SET archived_at = now()
+  WHERE id = '42000000-0000-0000-0000-000000000042';
+  RAISE EXCEPTION 'FAIL direct archive write was accepted';
+EXCEPTION WHEN SQLSTATE '42501' THEN
+  NULL;
+END $$;
+RESET ROLE;
+
+DO $$
+DECLARE
+  v jsonb;
+BEGIN
+  v := public.execute_inventory_transaction(
+    p_business_id := '10000000-0000-0000-0000-000000000001',
+    p_user_id := '11000000-0000-0000-0000-000000000011',
+    p_product_id := '42000000-0000-0000-0000-000000000042',
+    p_action_type := 'adjust',
+    p_quantity_changed := 0
+  );
+  IF (SELECT cost FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') IS NOT NULL
+     OR (v->>'new_cost') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL unknown cost became zero';
+  END IF;
+  v := public.execute_inventory_transaction(
+    p_business_id := '10000000-0000-0000-0000-000000000001',
+    p_user_id := '11000000-0000-0000-0000-000000000011',
+    p_product_id := '41000000-0000-0000-0000-000000000041',
+    p_action_type := 'adjust',
+    p_quantity_changed := 0
+  );
+  IF (SELECT cost FROM public.products WHERE id = '41000000-0000-0000-0000-000000000041') <> 0
+     OR (v->>'new_cost')::numeric <> 0 THEN
+    RAISE EXCEPTION 'FAIL real zero cost was changed';
+  END IF;
+END $$;
+
+UPDATE public.products
+SET quantity = 1
+WHERE id = '42000000-0000-0000-0000-000000000042';
+
+DO $$
+BEGIN
+  PERFORM public.execute_inventory_transaction(
+    p_business_id := '10000000-0000-0000-0000-000000000001',
+    p_user_id := '11000000-0000-0000-0000-000000000011',
+    p_product_id := '42000000-0000-0000-0000-000000000042',
+    p_action_type := 'remove',
+    p_quantity_changed := -1,
+    p_sale_total_ils := 10,
+    p_cost_snapshot_ils := 0
+  );
+  IF (SELECT cost FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') IS NOT NULL
+     OR (SELECT quantity FROM public.products WHERE id = '42000000-0000-0000-0000-000000000042') <> 0 THEN
+    RAISE EXCEPTION 'FAIL sale wrote a cost over an unknown cost';
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '41000000-0000-0000-0000-000000000041',
+    'adjust', 0
+  );
+  UPDATE public.products
+  SET name = name
+  WHERE id = '42000000-0000-0000-0000-000000000042';
+  IF (SELECT details->>'inventory_action_id' FROM public.audit_logs
+      WHERE action_type = 'product_updated' AND target_id = '42000000-0000-0000-0000-000000000042'
+      ORDER BY timestamp DESC LIMIT 1) IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL movement evidence was attached to another product';
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed, quantity_before, quantity_after
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'adjust', 1, 0, 1
+  );
+  RAISE EXCEPTION 'FAIL client span replaced the stored stock';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
+
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'adjust', 1
+  );
+  SET CONSTRAINTS inventory_actions_span_matches_stock IMMEDIATE;
+  RAISE EXCEPTION 'FAIL movement without a stock update was accepted';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
+
+DO $$
+BEGIN
+  IF has_function_privilege('anon', 'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)', 'EXECUTE')
+     OR has_function_privilege('public', 'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.reverse_quick_sale(uuid,uuid,boolean)', 'EXECUTE')
+     OR has_function_privilege('public', 'public.reverse_quick_sale(uuid,uuid,boolean)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.reverse_inventory_action(uuid,boolean)', 'EXECUTE')
+     OR has_function_privilege('public', 'public.reverse_inventory_action(uuid,boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL anonymous or public stock execution';
   END IF;
 END $$;
 
@@ -250,25 +399,37 @@ BEGIN
   END IF;
 END $$;
 
-INSERT INTO public.inventory_actions (
-  business_id, user_id, product_id, action_type, quantity_changed, is_reversal, reference_meta
-) VALUES (
-  '10000000-0000-0000-0000-000000000001',
-  '11000000-0000-0000-0000-000000000011',
-  '40000000-0000-0000-0000-000000000040',
-  'return', -1, false,
-  jsonb_build_object('stock_before', 6, 'stock_after', 5)
-);
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed, is_reversal, reference_meta
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'return', -1, false,
+    jsonb_build_object('stock_before', 6, 'stock_after', 5)
+  );
+  UPDATE public.products
+  SET quantity = quantity - 1
+  WHERE id = '40000000-0000-0000-0000-000000000040';
+END $$;
 
-INSERT INTO public.inventory_actions (
-  business_id, user_id, product_id, action_type, quantity_changed, is_reversal, reference_meta
-) VALUES (
-  '10000000-0000-0000-0000-000000000001',
-  '11000000-0000-0000-0000-000000000011',
-  '40000000-0000-0000-0000-000000000040',
-  'return', 1, false,
-  jsonb_build_object('stock_before', 5, 'stock_after', 6, 'disposition', 'restock')
-);
+DO $$
+BEGIN
+  INSERT INTO public.inventory_actions (
+    business_id, user_id, product_id, action_type, quantity_changed, is_reversal, reference_meta
+  ) VALUES (
+    '10000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000011',
+    '40000000-0000-0000-0000-000000000040',
+    'return', 1, false,
+    jsonb_build_object('stock_before', 5, 'stock_after', 6, 'disposition', 'restock')
+  );
+  UPDATE public.products
+  SET quantity = quantity + 1
+  WHERE id = '40000000-0000-0000-0000-000000000040';
+END $$;
 
 DO $$
 BEGIN
@@ -296,6 +457,9 @@ CREATE TABLE public.purchase_order_lines (
   ordered_qty integer NOT NULL,
   received_qty integer NOT NULL
 );
+CREATE TRIGGER purchase_lines_reject_archived_commitment
+  BEFORE INSERT OR UPDATE ON public.purchase_order_lines
+  FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
 INSERT INTO public.purchase_orders (id, business_id, status) VALUES
   ('70000000-0000-0000-0000-000000000070', '10000000-0000-0000-0000-000000000001', 'awaiting_receipt');
 INSERT INTO public.purchase_order_lines (id, business_id, purchase_order_id, product_id, ordered_qty, received_qty) VALUES
@@ -330,6 +494,20 @@ BEGIN
   END IF;
 END $$;
 
+UPDATE public.purchase_orders SET status = 'awaiting_receipt' WHERE id = '70000000-0000-0000-0000-000000000070';
+
+DO $$
+BEGIN
+  UPDATE public.purchase_order_lines
+  SET received_qty = 0
+  WHERE id = '71000000-0000-0000-0000-000000000071';
+  RAISE EXCEPTION 'FAIL archived product accepted a purchase commitment';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
+
+UPDATE public.purchase_orders SET status = 'cancelled' WHERE id = '70000000-0000-0000-0000-000000000070';
+
 CREATE TABLE public.inventory_reservations (
   business_id uuid,
   product_id uuid,
@@ -351,6 +529,9 @@ CREATE TABLE public.inventory_reservations (
   product_id uuid,
   remaining_quantity integer
 );
+CREATE TRIGGER reservations_reject_archived_commitment
+  BEFORE INSERT OR UPDATE ON public.inventory_reservations
+  FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
 INSERT INTO public.inventory_reservations (id, business_id, product_id, remaining_quantity) VALUES
   ('72000000-0000-0000-0000-000000000072', '10000000-0000-0000-0000-000000000001',
    '42000000-0000-0000-0000-000000000042', 2);
@@ -368,6 +549,16 @@ END $$;
 UPDATE public.inventory_reservations SET remaining_quantity = 0 WHERE id = '72000000-0000-0000-0000-000000000072';
 SELECT public.archive_product('42000000-0000-0000-0000-000000000042', NULL);
 
+DO $$
+BEGIN
+  UPDATE public.inventory_reservations
+  SET remaining_quantity = 2
+  WHERE id = '72000000-0000-0000-0000-000000000072';
+  RAISE EXCEPTION 'FAIL archived product accepted a reservation';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
+
 CREATE TABLE public.import_order_items (
   id uuid PRIMARY KEY,
   business_id uuid,
@@ -377,6 +568,9 @@ CREATE TABLE public.import_order_items (
   received_quantity integer,
   not_arriving_quantity integer
 );
+CREATE TRIGGER import_items_reject_archived_commitment
+  BEFORE INSERT OR UPDATE ON public.import_order_items
+  FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
 
 INSERT INTO public.products (
   id, business_id, name, quantity, cost, price, created_by
@@ -422,6 +616,16 @@ END $$;
 
 UPDATE public.import_order_items SET item_status = 'received' WHERE id = '73000000-0000-0000-0000-000000000073';
 SELECT public.archive_product('46000000-0000-0000-0000-000000000046', NULL);
+
+DO $$
+BEGIN
+  UPDATE public.import_order_items
+  SET item_status = 'open'
+  WHERE id = '73000000-0000-0000-0000-000000000073';
+  RAISE EXCEPTION 'FAIL archived product accepted an import commitment';
+EXCEPTION WHEN SQLSTATE '23514' THEN
+  NULL;
+END $$;
 
 DO $$
 BEGIN

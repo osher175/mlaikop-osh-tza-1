@@ -139,6 +139,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isMobileDrawer }) 
       show: !permissions.isPlatformAdmin && permissions.canViewReports
     },
     {
+      to: '/reports/historical',
+      icon: <BarChart3 className="w-5 h-5" />,
+      label: 'מלאי היסטורי',
+      show: !permissions.isPlatformAdmin && permissions.canViewReports
+    },
+    {
       to: '/settings',
       icon: <Settings className="w-5 h-5" />,
       label: 'הגדרות עסק',

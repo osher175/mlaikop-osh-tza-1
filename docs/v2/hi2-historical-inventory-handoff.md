@@ -1,18 +1,32 @@
 # HI.2 handoff — historical reconstruction
 
-HI.1 preserves product identity, movement rows, and future cost evidence. It does not reconstruct stock, build Excel, or add a reporting screen. The notes below correct the planning document before that work starts.
+HI.2 Historical Inventory Reconstruction has a local book engine at `src/lib/v2/historicalInventoryReconstruction.ts`, version hi2.4. It has been run on the owner's unchanged evidence export. It is not deployed and it does not replay HI.1. Audit cost keys keep the difference between an absent field, an explicit null, and a value, including zero. An explicit null is the cost that was stored. A later number is not carried back across that null. A missing required evidence source blocks reconstruction. An optional missing source is an explicit limitation. `inventory_lots` rows are current receipt balances and acquisition prices, not historical recorded product costs. The report screen and Excel export are HI.3. They read this report and do not reconstruct again.
 
-The 31 December 2025 report is a provisional regression benchmark for one business. It is not a production constant and must not be hardcoded:
+HI.1 Historical Inventory Preservation was manually applied and structurally verified in production on 9 December 2026. The record is `docs/v2/HI1-production-closeout.md`. Do not run the HI.1 migration or its rollback again.
 
-- 514 products evaluated
-- 359 products with positive inventory
-- 1,696 units
-- 155 zero-stock products
-- 38 positive-stock products with documented historical costs
-- ILS 66,223 documented partial historical valuation
-- ILS 245,345.08 partial current-cost estimate
+HI.1 preserves product identity, movement rows, and future cost evidence. It does not reconstruct stock, build Excel, or add a reporting screen. The notes below stay in force for HI.2.
 
-A future difference is explained from evidence. Product ids, quantities, and corrections from that report stay out of production logic.
+The measured 31 December 2025 book reconstruction for the exported business is a result, not a production constant. Do not hardcode these counts:
+
+- 514 historical products
+- 503 supported quantities: 354 positive, 149 zero, 0 negative
+- 11 unresolved quantities
+- 1,686 supported positive units
+- 113 supported historical costs
+- 247 products with a supported value, of which 53 have a nonzero value and 194 have value zero
+- 256 positive-quantity products, and 1,375 positive units, with no recorded historical cost
+- ILS 80,760 known partial subtotal excluding VAT
+- No estimated valuation
+
+ILS 79,427 of that subtotal uses the latest cost recorded before the cutoff. ILS 1,333 is two products whose first audit after the cutoff records the old cost, and no earlier cost was stored. That prior cost is the existing cost rule. Forty-five further positive quantities have a recorded zero from that same prior-cost rule, so their value is zero. The partial subtotal is not the complete inventory value.
+
+A saved product quantity is the cutoff quantity when the last integer quantity before the cutoff equals the first integer old quantity at or after it. Movements between those saved states are not applied again. When no later quantity audit exists, the saved quantity is used only if it equals the current quantity and any later movement is absent or is the single ledger echo of that save. When no integer quantity was saved before the cutoff, the first integer old quantity at or after the cutoff is used only if no movement is timestamped between the cutoff and that audit. A quantity-changing audit with no equal movement is a direct edit. Products with no quantity audit keep the movement reconstruction. These rules produced 52 movement reconstructions, 446 audit anchors, and 5 direct edits.
+
+## HI.3 report contract
+
+HI.3 reads `ReconstructionReport` from `src/lib/v2/historicalInventoryReconstruction.ts` and does not recompute quantities. The screen is `/reports/historical`. Excel is built from the report already on screen. The evidence call is `docs/v2/historical-inventory-report.UNAPPLIED.sql`. Those three functions were installed and structurally verified in production on 9 December 2026. Functional production acceptance is not claimed.
+
+Each historical row carries `quantityOutcome` (`supported_positive`, `supported_zero`, `supported_negative`, `estimated`, `conflicting`, `unknown`), `reconstructionMethod` (`movement_reconstruction`, `audit_anchor`, `direct_edit`, `unresolved`), and `valuationOutcome` (`supported_nonzero`, `supported_zero`, `quantity_known_cost_unresolved`, `cost_known_quantity_unresolved`, `both_unresolved`, `estimated`). Quantities and money are decimal strings. `summary.quantityClassification`, `summary.reconstructionMethods`, and `summary.valuationClassification` are mutually exclusive and each sums to the historical product population. `summary.supportedPositiveUnits` is a unit count, separate from the product counts. `summary.knownSubtotalExVat` is the partial book value. `limitations` states source gaps and, when they apply, the missing physical count, unavailable backdated-movement detection, partial valuation, historical cost gaps, and unresolved quantity attribution. `kind` remains `book_reconstruction`.
 
 ## Boundaries
 
@@ -51,7 +65,7 @@ New quick sales, legacy sales, reversals, receipts, and `execute_inventory_trans
 
 `archived_at` null means the product is active. A product can be archived only when its recorded quantity is exactly zero and it has no outstanding purchase quantity, open import quantity, or discovered reservation. Positive and negative quantities are rejected. The archive does not write stock off, cancel an order, or release a reservation. The operator uses the existing stock adjustment or supplier return before archiving. The product id, movements, costs, and audit rows stay.
 
-A movement that changes quantity is rejected while the product is archived, including a customer restock and a reversal. A damaged return with a zero quantity change can still be recorded. Putting units back requires an owner decision to reactivate the product first. That reactivation is not implemented.
+A movement that changes quantity is rejected while the product is archived, including a customer restock and a reversal. A damaged return with a zero quantity change can still be recorded. Putting units back requires an owner decision to reactivate the product first. HI.1 installs `reactivate_product` for that decision. HI.2 does not add another reactivation path.
 
 An active-catalog filter is a display filter. Official unfiltered inventory totals include every product that belonged to the business at the cutoff, including products later archived or deleted. A screen that hides archived rows must not replace that total.
 

@@ -56,4 +56,24 @@ WHERE n.nspname = 'public'
   AND t.relname = 'inventory_actions'
   AND c.conname = 'inventory_actions_product_id_fkey';
 
+SELECT to_regclass('public.products_automation_view') AS automation_view,
+       to_regclass('public.stale_products') AS stale_products_view,
+       (SELECT COUNT(*) FROM public.product_cost_events WHERE evidence_kind = 'migration_baseline' AND source = 'migration_baseline') AS baseline_observations,
+       (SELECT COUNT(*) FROM public.product_cost_events WHERE evidence_kind = 'migration_baseline' AND previous_cost IS NOT NULL) AS baseline_rows_with_previous_cost;
+
+SELECT position('archived_at' in pg_get_functiondef('public.search_products(text,uuid,integer)'::regprocedure)) > 0 AS search_excludes_archived,
+       position('archived_at' in pg_get_functiondef('public.get_product_autocomplete(text,uuid,integer)'::regprocedure)) > 0 AS autocomplete_excludes_archived,
+       position('archived_at' in pg_get_functiondef('public.inventory_stock_counts(uuid)'::regprocedure)) > 0 AS counts_exclude_archived,
+       position('can_access_business_analytics' in pg_get_functiondef('public.search_products(text,uuid,integer)'::regprocedure)) > 0 AS search_keeps_membership_gate,
+       position('is_active_business_actor' in pg_get_functiondef('public.execute_inventory_transaction(uuid,uuid,uuid,text,integer,numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric,uuid,text,text,text,uuid,jsonb)'::regprocedure)) > 0 AS stock_transaction_keeps_actor_gate;
+
+SELECT has_function_privilege('anon', 'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)', 'EXECUTE') AS anon_can_sell,
+       has_function_privilege('public', 'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)', 'EXECUTE') AS public_can_sell,
+       has_function_privilege('anon', 'public.reverse_quick_sale(uuid,uuid,boolean)', 'EXECUTE') AS anon_can_reverse_sale,
+       has_function_privilege('anon', 'public.reverse_inventory_action(uuid,boolean)', 'EXECUTE') AS anon_can_reverse_action,
+       has_function_privilege('anon', 'public.archive_product(uuid,text)', 'EXECUTE') AS anon_can_archive,
+       has_function_privilege('anon', 'public.reactivate_product(uuid,text)', 'EXECUTE') AS anon_can_reactivate,
+       has_function_privilege('anon', 'public.execute_inventory_transaction(uuid,uuid,uuid,text,integer,numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric,uuid,text,text,text,uuid,jsonb)', 'EXECUTE') AS anon_can_adjust_stock,
+       has_table_privilege('anon', 'public.product_cost_events', 'SELECT') AS anon_can_read_cost_events;
+
 ROLLBACK;

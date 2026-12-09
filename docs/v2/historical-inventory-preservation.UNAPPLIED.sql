@@ -17,63 +17,118 @@
 BEGIN;
 
 -- Refuse an unexpected production function instead of replacing it.
--- A missing function is acceptable: this migration introduces record_legacy_sale
--- and the disposable schema has none of these writers.
+-- The comparisons are the exact md5(pg_get_functiondef) values returned by the
+-- approved production fingerprint query. A missing function, a different
+-- signature, or a different fingerprint aborts before any object changes.
 DO $hi1_function_guard$
 DECLARE
-  v_def text;
+  v_name text;
+  v_sig text;
+  v_expected text;
   v_md5 text;
 BEGIN
-  IF to_regprocedure('public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)') IS NOT NULL THEN
-    v_def := pg_get_functiondef('public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)'::regprocedure);
-    v_md5 := md5(v_def);
-    IF position('list_unit_gross_ils' IN v_def) = 0 OR position('quantity_before' IN v_def) > 0 THEN
-      RAISE EXCEPTION 'complete_quick_sale is not the expected pre-HI.1 list-price snapshot. md5 %', v_md5
-        USING ERRCODE = '55000';
-    END IF;
+  IF to_regprocedure('public.reverse_inventory_action(uuid,boolean)') IS NOT NULL
+     OR to_regprocedure('public.reverse_quick_sale(uuid,uuid,boolean)') IS NOT NULL
+     OR to_regprocedure('public.record_customer_return(uuid,uuid,integer,uuid,text,text,boolean)') IS NOT NULL THEN
+    RAISE EXCEPTION 'a reactivation signature is already present'
+      USING ERRCODE = '55000';
   END IF;
 
-  IF to_regprocedure('public.reverse_quick_sale(uuid,uuid)') IS NOT NULL THEN
-    v_def := pg_get_functiondef('public.reverse_quick_sale(uuid,uuid)'::regprocedure);
-    v_md5 := md5(v_def);
-    IF position('quantity_before' IN v_def) > 0
-       OR (
-         position('full reversal is closed after a partial return' IN v_def) = 0
-         AND position('quick sale reversal' IN v_def) = 0
-       ) THEN
-      RAISE EXCEPTION 'reverse_quick_sale is not the expected pre-HI.1 reversal. md5 %', v_md5
-        USING ERRCODE = '55000';
+  FOR v_name, v_sig, v_expected IN
+    SELECT * FROM (VALUES
+      ('complete_quick_sale', 'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)', '11162807aa387af9beda604ef555a845'),
+      ('reverse_quick_sale', 'public.reverse_quick_sale(uuid,uuid)', '2d00eb384d9b16308a72b0f2995e9fd5'),
+      ('reverse_inventory_action', 'public.reverse_inventory_action(uuid)', '2b4e5aab781bbe494d95a642457dd676'),
+      ('record_legacy_sale', 'public.record_legacy_sale(uuid,uuid,integer,numeric,uuid,text,uuid)', '682f36269b783c9470acef6fef278080'),
+      ('record_customer_return', 'public.record_customer_return(uuid,uuid,integer,uuid,text,text)', '199f593c7f446d44cb1ae271581521ab'),
+      ('execute_inventory_transaction', 'public.execute_inventory_transaction(uuid,uuid,uuid,text,integer,numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric,uuid,text,text,text,uuid,jsonb)', 'da6edad9116597c67eb67109bdfc6926'),
+      ('post_purchase_receipt', 'public.post_purchase_receipt(uuid,uuid,uuid,uuid,jsonb,boolean)', '7ae2039aee31a9f7b148bc69dd752dd6'),
+      ('inventory_products_page', 'public.inventory_products_page(uuid,text,text,integer,integer)', '640cb7c062f89dbc45af7a00bf43332b'),
+      ('inventory_stock_counts', 'public.inventory_stock_counts(uuid)', '8150c682c12f18b0c4cdcba60480778f'),
+      ('products_needing_notifications', 'public.products_needing_notifications(uuid,boolean,integer,boolean,integer,integer)', 'ecc1f6f2327ad9021e707ed1b6ab86a8'),
+      ('search_products', 'public.search_products(text,uuid,integer)', '4a978e2d7be65bb44c1bae311438ce29'),
+      ('get_product_autocomplete', 'public.get_product_autocomplete(text,uuid,integer)', '94b1e7e78878c9557d22590fcd0639c5'),
+      ('audit_products_changes', 'public.audit_products_changes()', '19bbb40fa280112e2919da934c876af6')
+    ) AS approved(name, signature, fingerprint)
+  LOOP
+    IF to_regprocedure(v_sig) IS NULL THEN
+      RAISE EXCEPTION '% is missing' , v_name USING ERRCODE = '55000';
     END IF;
-  END IF;
-
-  IF to_regprocedure('public.reverse_inventory_action(uuid)') IS NOT NULL THEN
-    v_def := pg_get_functiondef('public.reverse_inventory_action(uuid)'::regprocedure);
-    v_md5 := md5(v_def);
-    IF position('quantity_before' IN v_def) > 0 OR position('Undo window (10 minutes) has expired' IN v_def) = 0 THEN
-      RAISE EXCEPTION 'reverse_inventory_action is not the expected pre-HI.1 reversal. md5 %', v_md5
-        USING ERRCODE = '55000';
+    v_md5 := md5(pg_get_functiondef(v_sig::regprocedure));
+    IF v_md5 IS DISTINCT FROM v_expected THEN
+      IF v_name = 'execute_inventory_transaction' THEN
+        RAISE EXCEPTION 'execute_inventory_transaction is not the expected pre-HI.1 stock transaction. fingerprint % expected %', v_md5, v_expected USING ERRCODE = '55000';
+      ELSIF v_name = 'post_purchase_receipt' THEN
+        RAISE EXCEPTION 'post_purchase_receipt is not the expected pre-HI.1 receipt. fingerprint % expected %', v_md5, v_expected USING ERRCODE = '55000';
+      ELSIF v_name = 'search_products' THEN
+        RAISE EXCEPTION 'search_products is not the expected pre-HI.1 catalog search. fingerprint % expected %', v_md5, v_expected USING ERRCODE = '55000';
+      ELSIF v_name = 'inventory_products_page' THEN
+        RAISE EXCEPTION 'inventory_products_page is not the expected pre-HI.1 catalog page. fingerprint % expected %', v_md5, v_expected USING ERRCODE = '55000';
+      ELSIF v_name = 'complete_quick_sale' THEN
+        RAISE EXCEPTION 'complete_quick_sale is not the expected pre-HI.1 list-price snapshot. fingerprint % expected %', v_md5, v_expected USING ERRCODE = '55000';
+      ELSE
+        RAISE EXCEPTION '% fingerprint % does not match the approved production fingerprint %', v_name, v_md5, v_expected USING ERRCODE = '55000';
+      END IF;
     END IF;
-  END IF;
-
-  IF to_regprocedure('public.record_legacy_sale(uuid,uuid,integer,numeric,uuid,text,uuid)') IS NOT NULL THEN
-    v_def := pg_get_functiondef('public.record_legacy_sale(uuid,uuid,integer,numeric,uuid,text,uuid)'::regprocedure);
-    v_md5 := md5(v_def);
-    IF position('legacy_sale' IN v_def) = 0 THEN
-      RAISE EXCEPTION 'record_legacy_sale already exists with an unexpected body. md5 %', v_md5
-        USING ERRCODE = '55000';
-    END IF;
-  END IF;
-
-  IF to_regprocedure('public.record_customer_return(uuid,uuid,integer,uuid,text,text)') IS NOT NULL THEN
-    v_def := pg_get_functiondef('public.record_customer_return(uuid,uuid,integer,uuid,text,text)'::regprocedure);
-    v_md5 := md5(v_def);
-    IF position('customer_return' IN v_def) = 0 OR position('financial_refund' IN v_def) = 0 THEN
-      RAISE EXCEPTION 'record_customer_return is not the expected customer-return body. md5 %', v_md5
-        USING ERRCODE = '55000';
-    END IF;
-  END IF;
+  END LOOP;
 END;
 $hi1_function_guard$;
+
+-- The guard above is the only compatibility check. The previous marker
+-- comparisons are not used. Captured definitions are the rollback source.
+CREATE TABLE public.hi1_replaced_functions (
+  signature text PRIMARY KEY,
+  function_def text NOT NULL,
+  owner_name text NOT NULL,
+  acl jsonb
+);
+INSERT INTO public.hi1_replaced_functions (signature, function_def, owner_name, acl)
+SELECT p.oid::regprocedure::text,
+       pg_get_functiondef(p.oid),
+       pg_get_userbyid(p.proowner),
+       CASE WHEN p.proacl IS NULL THEN NULL ELSE (
+         SELECT jsonb_agg(jsonb_build_object(
+           'grantee', CASE WHEN x.grantee = 0 THEN 'public' ELSE pg_get_userbyid(x.grantee) END,
+           'privilege', x.privilege_type,
+           'grantable', x.is_grantable,
+           'grantor', pg_get_userbyid(x.grantor)
+         ) ORDER BY x.grantee, x.privilege_type, x.grantor)
+         FROM aclexplode(p.proacl) AS x
+       ) END
+FROM pg_proc p
+WHERE p.oid IN (
+  'public.complete_quick_sale(uuid,uuid,uuid,text,jsonb)'::regprocedure,
+  'public.reverse_quick_sale(uuid,uuid)'::regprocedure,
+  'public.reverse_inventory_action(uuid)'::regprocedure,
+  'public.record_legacy_sale(uuid,uuid,integer,numeric,uuid,text,uuid)'::regprocedure,
+  'public.record_customer_return(uuid,uuid,integer,uuid,text,text)'::regprocedure,
+  'public.execute_inventory_transaction(uuid,uuid,uuid,text,integer,numeric,numeric,numeric,numeric,numeric,numeric,numeric,numeric,uuid,text,text,text,uuid,jsonb)'::regprocedure,
+  'public.post_purchase_receipt(uuid,uuid,uuid,uuid,jsonb,boolean)'::regprocedure,
+  'public.inventory_products_page(uuid,text,text,integer,integer)'::regprocedure,
+  'public.inventory_stock_counts(uuid)'::regprocedure,
+  'public.products_needing_notifications(uuid,boolean,integer,boolean,integer,integer)'::regprocedure,
+  'public.search_products(text,uuid,integer)'::regprocedure,
+  'public.get_product_autocomplete(text,uuid,integer)'::regprocedure,
+  'public.audit_products_changes()'::regprocedure
+);
+REVOKE ALL ON TABLE public.hi1_replaced_functions FROM PUBLIC, anon, authenticated, service_role;
+
+-- The catalog audit trigger is dropped while its function is restored.
+-- Keep the definition that was actually installed, including its absence.
+CREATE TABLE public.hi1_replaced_triggers (
+  trigger_name text PRIMARY KEY,
+  trigger_def text NOT NULL
+);
+INSERT INTO public.hi1_replaced_triggers (trigger_name, trigger_def)
+SELECT t.tgname, pg_get_triggerdef(t.oid, true)
+FROM pg_trigger t
+JOIN pg_class c ON c.oid = t.tgrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relname = 'products'
+  AND t.tgname = 'audit_products_trigger'
+  AND NOT t.tgisinternal;
+REVOKE ALL ON TABLE public.hi1_replaced_triggers FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------
 -- Product identity stays on the row. Active catalog rows have no archive time.
@@ -129,8 +184,9 @@ COMMENT ON COLUMN public.inventory_actions.quantity_after IS
   'Quantity after a new movement when the writer supplied it or stored stock_after. Existing rows stay null.';
 
 -- ---------------------------------------------------------------------
--- Append-only cost evidence for changes from this migration forward.
--- No rows are copied from products.cost.
+-- Append-only cost evidence. The closing insert copies each product's current
+-- cost into a new observation. It does not update products.cost. NULL stays
+-- missing and 0 stays a real zero. The observation is not an acquisition cost.
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.product_cost_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -215,7 +271,11 @@ SET search_path = public
 AS $$
 DECLARE
   v_action text := nullif(current_setting('mlaiko.inventory_action_id', true), '');
+  v_action_product text := nullif(current_setting('mlaiko.inventory_action_product_id', true), '');
 BEGIN
+  IF TG_OP <> 'DELETE' AND v_action_product IS DISTINCT FROM NEW.id::text THEN
+    v_action := NULL;
+  END IF;
   IF TG_OP = 'INSERT' THEN
     PERFORM public.log_audit_event(
       'product_created', 'product', NEW.id, NEW.business_id,
@@ -233,7 +293,10 @@ BEGIN
         NEW.product_category_id, NEW.supplier_id, NEW.quantity, NEW.cost, NEW.price
       ) || jsonb_build_object('quantity_written_off', false, 'inventory_action_id', v_action)
     );
-    PERFORM set_config('mlaiko.inventory_action_id', '', true);
+    IF v_action_product IS NOT DISTINCT FROM NEW.id::text THEN
+      PERFORM set_config('mlaiko.inventory_action_id', '', true);
+      PERFORM set_config('mlaiko.inventory_action_product_id', '', true);
+    END IF;
     RETURN NEW;
   ELSIF TG_OP = 'UPDATE' AND OLD.archived_at IS NOT NULL AND NEW.archived_at IS NULL THEN
     PERFORM public.log_audit_event(
@@ -268,7 +331,10 @@ BEGIN
         'quantity_after', NEW.quantity
       )
     );
-    PERFORM set_config('mlaiko.inventory_action_id', '', true);
+    IF v_action_product IS NOT DISTINCT FROM NEW.id::text THEN
+      PERFORM set_config('mlaiko.inventory_action_id', '', true);
+      PERFORM set_config('mlaiko.inventory_action_product_id', '', true);
+    END IF;
     RETURN NEW;
   ELSIF TG_OP = 'DELETE' THEN
     PERFORM public.log_audit_event(
@@ -325,6 +391,62 @@ DROP TRIGGER IF EXISTS products_reject_archived_quantity_change ON public.produc
 CREATE TRIGGER products_reject_archived_quantity_change
   BEFORE UPDATE OF quantity ON public.products
   FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_quantity_change();
+
+CREATE OR REPLACE FUNCTION public.products_protect_archive_columns()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_writer text;
+BEGIN
+  -- A session flag is not an authorization boundary. The only writer is the
+  -- owner of archive_product, which is the role inside that security-definer
+  -- function. An authenticated caller cannot become that role by set_config.
+  SELECT pg_get_userbyid(proowner) INTO v_writer
+  FROM pg_proc
+  WHERE oid = 'public.archive_product(uuid,text)'::regprocedure;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.archived_at IS NOT NULL OR NEW.archived_by IS NOT NULL OR NEW.archive_reason IS NOT NULL THEN
+      IF v_writer IS NULL OR current_user IS DISTINCT FROM v_writer THEN
+        RAISE EXCEPTION 'archive columns change only through archive_product or reactivate_product' USING ERRCODE = '42501';
+      END IF;
+    END IF;
+    IF NEW.archived_at IS NOT NULL AND NEW.quantity IS DISTINCT FROM 0 THEN
+      RAISE EXCEPTION 'לא ניתן להעביר לארכיון מוצר עם מלאי רשום. יש לאפס את הכמות דרך התאמת מלאי או החזרה לספק לפני הארכיון.'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.archived_at IS DISTINCT FROM OLD.archived_at
+     OR NEW.archived_by IS DISTINCT FROM OLD.archived_by
+     OR NEW.archive_reason IS DISTINCT FROM OLD.archive_reason THEN
+    IF v_writer IS NULL OR current_user IS DISTINCT FROM v_writer THEN
+      RAISE EXCEPTION 'archive columns change only through archive_product or reactivate_product' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL AND NEW.quantity IS DISTINCT FROM 0 THEN
+    RAISE EXCEPTION 'לא ניתן להעביר לארכיון מוצר עם מלאי רשום. יש לאפס את הכמות דרך התאמת מלאי או החזרה לספק לפני הארכיון.'
+      USING ERRCODE = '23514';
+  END IF;
+  IF NEW.archived_at IS NOT NULL AND OLD.quantity IS DISTINCT FROM NEW.quantity THEN
+    RAISE EXCEPTION 'מוצר בארכיון אינו יכול לקבל שינוי כמות. יש להחזירו למלאי הפעיל לפני התאמה, החזרה או ביטול.'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS products_protect_archive_columns ON public.products;
+CREATE TRIGGER products_protect_archive_columns
+  BEFORE INSERT OR UPDATE ON public.products
+  FOR EACH ROW EXECUTE FUNCTION public.products_protect_archive_columns();
+
+REVOKE ALL ON FUNCTION public.products_preserve_history() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.products_reject_archived_quantity_change() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.products_protect_archive_columns() FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.product_cost_events_immutable()
 RETURNS trigger
@@ -395,37 +517,67 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_quantity integer;
+  v_archived timestamptz;
+  v_business uuid;
 BEGIN
-  IF NEW.quantity_changed IS DISTINCT FROM 0
-     AND EXISTS (
-       SELECT 1 FROM public.products p
-       WHERE p.id = NEW.product_id
-         AND p.business_id = NEW.business_id
-         AND p.archived_at IS NOT NULL
-     )
-  THEN
+  SELECT quantity, archived_at, business_id
+    INTO v_quantity, v_archived, v_business
+  FROM public.products
+  WHERE id = NEW.product_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_business IS DISTINCT FROM NEW.business_id THEN
+    RAISE EXCEPTION 'movement product is not in this business' USING ERRCODE = 'P0002';
+  END IF;
+  IF NEW.quantity_changed IS DISTINCT FROM 0 AND v_archived IS NOT NULL THEN
     RAISE EXCEPTION 'מוצר בארכיון אינו יכול לקבל שינוי כמות. החזרה למלאי או ביטול תנועה דורשים החזרה של המוצר למלאי הפעיל.'
       USING ERRCODE = '23514';
   END IF;
-
-  IF NEW.quantity_before IS NULL AND NEW.reference_meta ? 'stock_before' THEN
-    NEW.quantity_before := (NEW.reference_meta->>'stock_before')::integer;
-    NEW.quantity_after := CASE
-      WHEN NEW.reference_meta ? 'stock_after' THEN (NEW.reference_meta->>'stock_after')::integer
-      ELSE NEW.quantity_before + NEW.quantity_changed
-    END;
-  ELSIF NEW.quantity_before IS NOT NULL AND NEW.quantity_after IS NULL THEN
-    NEW.quantity_after := NEW.quantity_before + NEW.quantity_changed;
+  IF NEW.quantity_before IS NOT NULL AND NEW.quantity_before IS DISTINCT FROM v_quantity THEN
+    RAISE EXCEPTION 'quantity span does not match the stored stock' USING ERRCODE = '23514';
   END IF;
-  IF NEW.quantity_before IS NOT NULL
-     AND NEW.quantity_after IS DISTINCT FROM NEW.quantity_before + NEW.quantity_changed THEN
-    RAISE EXCEPTION 'quantity span does not match the signed delta' USING ERRCODE = '23514';
+  IF NEW.reference_meta ? 'stock_before'
+     AND NULLIF(NEW.reference_meta->>'stock_before', '') IS NOT NULL
+     AND (NEW.reference_meta->>'stock_before')::integer IS DISTINCT FROM v_quantity THEN
+    RAISE EXCEPTION 'quantity span does not match the stored stock' USING ERRCODE = '23514';
+  END IF;
+  IF v_quantity IS NULL OR NEW.quantity_changed IS NULL THEN
+    RAISE EXCEPTION 'quantity span does not match the stored stock' USING ERRCODE = '23514';
   END IF;
 
+  NEW.quantity_before := v_quantity;
+  NEW.quantity_after := v_quantity + NEW.quantity_changed;
   IF NEW.id IS NOT NULL THEN
     PERFORM set_config('mlaiko.inventory_action_id', NEW.id::text, true);
+    PERFORM set_config('mlaiko.inventory_action_product_id', NEW.product_id::text, true);
   END IF;
+  PERFORM set_config('mlaiko.span_after_' || replace(NEW.product_id::text, '-', '_'), NEW.quantity_after::text, true);
   RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.inventory_actions_span_matches_stock()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_expected text;
+  v_quantity integer;
+BEGIN
+  IF NEW.quantity_changed IS NOT DISTINCT FROM 0 THEN
+    RETURN NULL;
+  END IF;
+  v_expected := current_setting('mlaiko.span_after_' || replace(NEW.product_id::text, '-', '_'), true);
+  SELECT quantity INTO v_quantity
+  FROM public.products
+  WHERE id = NEW.product_id AND business_id = NEW.business_id;
+  IF v_expected IS NULL OR v_quantity IS DISTINCT FROM v_expected::integer THEN
+    RAISE EXCEPTION 'movement quantity span does not match the stored stock' USING ERRCODE = '23514';
+  END IF;
+  RETURN NULL;
 END;
 $$;
 
@@ -433,6 +585,15 @@ DROP TRIGGER IF EXISTS inventory_actions_preserve_span ON public.inventory_actio
 CREATE TRIGGER inventory_actions_preserve_span
   BEFORE INSERT ON public.inventory_actions
   FOR EACH ROW EXECUTE FUNCTION public.inventory_actions_preserve_span();
+
+DROP TRIGGER IF EXISTS inventory_actions_span_matches_stock ON public.inventory_actions;
+CREATE CONSTRAINT TRIGGER inventory_actions_span_matches_stock
+  AFTER INSERT ON public.inventory_actions
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION public.inventory_actions_span_matches_stock();
+
+REVOKE ALL ON FUNCTION public.inventory_actions_preserve_span() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.inventory_actions_span_matches_stock() FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------
 -- Archive keeps the id, the quantity, and every movement.
@@ -675,6 +836,72 @@ $$;
 
 REVOKE ALL ON FUNCTION public.reactivate_product(uuid, text) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reactivate_product(uuid, text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.products_reject_archived_commitment()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_archived timestamptz;
+  v_open boolean := false;
+BEGIN
+  IF NEW.product_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT archived_at INTO v_archived
+  FROM public.products
+  WHERE id = NEW.product_id
+  FOR UPDATE;
+  IF v_archived IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_TABLE_NAME = 'purchase_order_lines' THEN
+    SELECT o.status IN ('awaiting_receipt', 'partially_received')
+       AND NEW.received_qty < NEW.ordered_qty
+      INTO v_open
+    FROM public.purchase_orders o
+    WHERE o.id = NEW.purchase_order_id;
+  ELSIF TG_TABLE_NAME = 'import_order_items' THEN
+    v_open := NEW.item_status NOT IN ('cancelled', 'received')
+      AND NEW.ordered_quantity - NEW.received_quantity - COALESCE(NEW.not_arriving_quantity, 0) > 0;
+  ELSIF TG_TABLE_NAME = 'inventory_reservations' THEN
+    v_open := NEW.remaining_quantity > 0;
+  END IF;
+  IF COALESCE(v_open, false) THEN
+    RAISE EXCEPTION 'לא ניתן לפתוח התחייבות מלאי למוצר בארכיון.' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DO $hi1_commitment_triggers$
+BEGIN
+  IF to_regclass('public.purchase_order_lines') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS purchase_lines_reject_archived_commitment ON public.purchase_order_lines;
+    CREATE TRIGGER purchase_lines_reject_archived_commitment
+      BEFORE INSERT OR UPDATE ON public.purchase_order_lines
+      FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
+  END IF;
+  IF to_regclass('public.import_order_items') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS import_items_reject_archived_commitment ON public.import_order_items;
+    CREATE TRIGGER import_items_reject_archived_commitment
+      BEFORE INSERT OR UPDATE ON public.import_order_items
+      FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
+  END IF;
+  IF to_regclass('public.inventory_reservations') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS reservations_reject_archived_commitment ON public.inventory_reservations;
+    CREATE TRIGGER reservations_reject_archived_commitment
+      BEFORE INSERT OR UPDATE ON public.inventory_reservations
+      FOR EACH ROW EXECUTE FUNCTION public.products_reject_archived_commitment();
+  END IF;
+END;
+$hi1_commitment_triggers$;
+
+REVOKE ALL ON FUNCTION public.products_reject_archived_commitment() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.record_product_cost_event() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.product_cost_events_immutable() FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------
 -- Active catalog reads. Historical reads of products by id stay unchanged.
@@ -983,6 +1210,7 @@ DECLARE
   v_actor UUID;
   v_current_quantity INTEGER;
   v_current_cost NUMERIC;
+  v_stored_cost NUMERIC;
   v_new_quantity INTEGER;
   v_new_cost NUMERIC;
   v_action_id UUID;
@@ -1021,8 +1249,8 @@ BEGIN
     END IF;
   END IF;
 
-  SELECT quantity, COALESCE(cost, 0)
-  INTO v_current_quantity, v_current_cost
+  SELECT quantity, cost
+  INTO v_current_quantity, v_stored_cost
   FROM public.products
   WHERE id = p_product_id AND business_id = p_business_id
   FOR UPDATE;
@@ -1037,14 +1265,19 @@ BEGIN
     RAISE EXCEPTION 'Insufficient stock. Current: %, Requested change: %', v_current_quantity, p_quantity_changed;
   END IF;
 
+  -- A purchase keeps the production weighted average. NULL is used as zero only
+  -- inside that existing addition formula. A sale or adjustment does not write
+  -- a cost, so an unknown cost stays NULL and a real zero stays zero.
   IF p_action_type = 'add' AND p_quantity_changed > 0 THEN
+    v_current_cost := COALESCE(v_stored_cost, 0);
     IF v_new_quantity > 0 THEN
       v_new_cost := ((v_current_quantity * v_current_cost) + (p_quantity_changed * p_purchase_unit_ils)) / v_new_quantity;
     ELSE
       v_new_cost := p_purchase_unit_ils;
     END IF;
   ELSE
-    v_new_cost := v_current_cost;
+    v_current_cost := v_stored_cost;
+    v_new_cost := v_stored_cost;
   END IF;
 
   INSERT INTO public.inventory_actions (
@@ -1070,15 +1303,22 @@ BEGIN
   )
   RETURNING id INTO v_action_id;
 
-  PERFORM set_config('mlaiko.cost_source', CASE WHEN p_action_type = 'add' THEN 'inventory_purchase' ELSE 'inventory_transaction' END, true);
+  PERFORM set_config('mlaiko.cost_source', CASE WHEN p_action_type = 'add' AND p_quantity_changed > 0 THEN 'inventory_purchase' ELSE '' END, true);
   PERFORM set_config('mlaiko.cost_reference_type', COALESCE(p_reference_type, ''), true);
   PERFORM set_config('mlaiko.cost_reference_id', COALESCE(p_reference_id::text, ''), true);
 
-  UPDATE public.products
-  SET quantity = v_new_quantity,
-      cost = v_new_cost,
-      updated_at = now()
-  WHERE id = p_product_id AND business_id = p_business_id;
+  IF p_action_type = 'add' AND p_quantity_changed > 0 THEN
+    UPDATE public.products
+    SET quantity = v_new_quantity,
+        cost = v_new_cost,
+        updated_at = now()
+    WHERE id = p_product_id AND business_id = p_business_id;
+  ELSE
+    UPDATE public.products
+    SET quantity = v_new_quantity,
+        updated_at = now()
+    WHERE id = p_product_id AND business_id = p_business_id;
+  END IF;
 
   PERFORM set_config('mlaiko.cost_source', '', true);
   PERFORM set_config('mlaiko.cost_reference_type', '', true);
@@ -1091,7 +1331,7 @@ BEGIN
     'action_type', p_action_type,
     'old_quantity', v_current_quantity,
     'new_quantity', v_new_quantity,
-    'old_cost', v_current_cost,
+    'old_cost', v_stored_cost,
     'new_cost', v_new_cost,
     'quantity_changed', p_quantity_changed
   );
@@ -1244,31 +1484,6 @@ BEGIN
   RETURN jsonb_build_object('id', v_receipt, 'replayed', false);
 END;
 $post$;
-
-CREATE OR REPLACE VIEW public.products_automation_view AS
-SELECT id, name, supplier_id
-FROM public.products
-WHERE archived_at IS NULL;
-
-CREATE OR REPLACE VIEW public.stale_products AS
-SELECT
-  p.id,
-  p.name,
-  p.quantity,
-  p.business_id,
-  p.location,
-  p.cost,
-  p.price,
-  p.created_at as product_created_at,
-  COALESCE(MAX(ia.timestamp), p.created_at) as last_activity,
-  EXTRACT(days FROM (now() - COALESCE(MAX(ia.timestamp), p.created_at))) as days_since_activity
-FROM public.products p
-LEFT JOIN public.inventory_actions ia ON p.id = ia.product_id
-WHERE p.archived_at IS NULL
-GROUP BY p.id, p.name, p.quantity, p.business_id, p.location, p.cost, p.price, p.created_at
-HAVING EXTRACT(days FROM (now() - COALESCE(MAX(ia.timestamp), p.created_at))) > 60
-ORDER BY days_since_activity DESC;
-
 
 -- Movement writers record the locked quantity before the stock update.
 DROP FUNCTION IF EXISTS public.complete_quick_sale(uuid, uuid, uuid, text, jsonb);
@@ -1548,6 +1763,7 @@ BEGIN
 END;
 $complete$;
 
+REVOKE ALL ON FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.record_legacy_sale(
@@ -1766,16 +1982,49 @@ BEGIN
     RAISE EXCEPTION 'Undo window (10 minutes) has expired';
   END IF;
 
+  -- Membership is the business boundary. A global has_role(admin) grant does
+  -- not reverse another business. A revoked business_users row blocks the
+  -- original actor as well. A user who is only in user_businesses, or an
+  -- approved member, can still reverse their own action. An approved
+  -- owner or admin of this business can reverse another member's action.
+  SELECT (
+    EXISTS (
+      SELECT 1 FROM public.businesses b
+      WHERE b.id = v_action.business_id AND b.owner_id = v_user
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.business_users bu
+      WHERE bu.business_id = v_action.business_id
+        AND bu.user_id = v_user
+        AND bu.status = 'approved'
+    )
+    OR (
+      EXISTS (
+        SELECT 1 FROM public.user_businesses ub
+        WHERE ub.business_id = v_action.business_id AND ub.user_id = v_user
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public.business_users bu
+        WHERE bu.business_id = v_action.business_id
+          AND bu.user_id = v_user
+          AND bu.status IS DISTINCT FROM 'approved'
+      )
+    )
+  ) INTO v_is_member;
+
   SELECT EXISTS (
+    SELECT 1 FROM public.businesses b
+    WHERE b.id = v_action.business_id AND b.owner_id = v_user
+  ) OR EXISTS (
     SELECT 1 FROM public.business_users bu
     WHERE bu.business_id = v_action.business_id
       AND bu.user_id = v_user
-      AND bu.role IN ('owner','admin')
-  ) INTO v_is_member;
+      AND bu.status = 'approved'
+      AND bu.role IN ('owner', 'admin')
+  ) INTO v_is_admin;
 
-  SELECT public.has_role(v_user, 'admin'::app_role) INTO v_is_admin;
-
-  IF v_action.user_id <> v_user AND NOT v_is_member AND NOT COALESCE(v_is_admin, false) THEN
+  IF v_is_member IS DISTINCT FROM true
+     OR (v_action.user_id IS DISTINCT FROM v_user AND v_is_admin IS DISTINCT FROM true) THEN
     RAISE EXCEPTION 'Not authorized to reverse this action';
   END IF;
 
@@ -1829,6 +2078,7 @@ BEGIN
 END;
 $reverse_action$;
 
+REVOKE ALL ON FUNCTION public.reverse_inventory_action(uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reverse_inventory_action(uuid, boolean) TO authenticated;
 
 DROP FUNCTION IF EXISTS public.reverse_quick_sale(uuid, uuid);
@@ -1862,6 +2112,14 @@ BEGIN
      OR public.can_business_write(p_business_id) IS DISTINCT FROM true THEN
     RAISE EXCEPTION 'access denied' USING ERRCODE = '42501';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.business_users bu
+    WHERE bu.business_id = p_business_id
+      AND bu.user_id = v_uid
+      AND bu.status IS DISTINCT FROM 'approved'
+  ) THEN
+    RAISE EXCEPTION 'access denied' USING ERRCODE = '42501';
+  END IF;
 
   SELECT status, created_by INTO v_status, v_created_by
   FROM public.sale_transactions
@@ -1880,6 +2138,7 @@ BEGIN
       SELECT 1 FROM public.business_users bu
       WHERE bu.business_id = p_business_id
         AND bu.user_id = v_uid
+        AND bu.status = 'approved'
         AND bu.role IN ('owner', 'admin')
     );
   IF v_allowed IS DISTINCT FROM true THEN
@@ -1988,6 +2247,7 @@ BEGIN
 END;
 $reverse$;
 
+REVOKE ALL ON FUNCTION public.reverse_quick_sale(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reverse_quick_sale(uuid, uuid, boolean) TO authenticated, service_role;
 
 DROP FUNCTION IF EXISTS public.record_customer_return(uuid, uuid, integer, uuid, text, text);
@@ -2026,6 +2286,14 @@ BEGIN
   IF p_notes IS NOT NULL AND length(p_notes) > 2000 THEN RAISE EXCEPTION 'notes are too long'; END IF;
   IF public.is_business_member(p_business_id, v_uid) IS DISTINCT FROM true
      OR public.can_business_write(p_business_id) IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'access denied' USING ERRCODE = '42501';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.business_users bu
+    WHERE bu.business_id = p_business_id
+      AND bu.user_id = v_uid
+      AND bu.status IS DISTINCT FROM 'approved'
+  ) THEN
     RAISE EXCEPTION 'access denied' USING ERRCODE = '42501';
   END IF;
 

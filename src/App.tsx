@@ -36,6 +36,7 @@ import { OnboardingDecision } from "@/pages/OnboardingDecision";
 const Suppliers = lazy(() => import("@/pages/Suppliers").then(m => ({ default: m.Suppliers })));
 const AddProduct = lazy(() => import("@/pages/AddProduct").then(m => ({ default: m.AddProduct })));
 const Reports = lazy(() => import("@/pages/Reports").then(m => ({ default: m.Reports })));
+const HistoricalInventoryRoute = lazy(() => import("@/pages/HistoricalInventory").then(m => ({ default: m.HistoricalInventoryRoute })));
 const UserProfile = lazy(() => import("@/pages/UserProfile").then(m => ({ default: m.UserProfile })));
 const UserManagement = lazy(() => import("@/pages/UserManagement").then(m => ({ default: m.UserManagement })));
 const AdminUserProfile = lazy(() => import("@/pages/admin/UserProfile").then(m => ({ default: m.AdminUserProfile })));
@@ -188,6 +189,7 @@ function App() {
                     </ProtectedRoute>
                   }
                 />
+                <Route path="/reports/historical" element={<HistoricalInventoryRoute />} />
                 <Route
                   path="/settings"
                   element={

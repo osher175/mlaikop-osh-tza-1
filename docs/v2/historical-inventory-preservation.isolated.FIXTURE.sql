@@ -294,3 +294,71 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;
+
+-- Marker stubs for the functions HI.1 replaces. The migration refuses a missing
+-- or unexpected body, then replaces these stubs with the shipping definitions.
+CREATE OR REPLACE FUNCTION public.complete_quick_sale(uuid, uuid, uuid, text, jsonb)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- list_unit_gross_ils
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.reverse_quick_sale(uuid, uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- quick sale reversal
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.reverse_inventory_action(uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- Undo window (10 minutes) has expired
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.record_customer_return(uuid, uuid, integer, uuid, text, text)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- customer_return financial_refund
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.execute_inventory_transaction(
+  uuid, uuid, uuid, text, integer, numeric, numeric, numeric, numeric,
+  numeric, numeric, numeric, numeric, uuid, text, text, text, uuid, jsonb)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- is_active_business_actor adjust
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.post_purchase_receipt(uuid, uuid, uuid, uuid, jsonb, boolean)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- access denied stock_before
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.inventory_products_page(uuid, text, text, integer, integer)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- is_business_member eff_threshold access denied
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.inventory_stock_counts(uuid)
+RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN
+  -- is_business_member totalUnits
+  RETURN '{}'::jsonb;
+END $$;
+CREATE OR REPLACE FUNCTION public.products_needing_notifications(uuid, boolean, integer, boolean, integer, integer)
+RETURNS TABLE(id uuid, name text, quantity integer, expiration_date date, business_id uuid, low_stock_threshold integer, needs_low_stock boolean, needs_expiration boolean)
+LANGUAGE plpgsql AS $$ BEGIN
+  -- is_business_member needs_expiration
+  RETURN;
+END $$;
+CREATE OR REPLACE FUNCTION public.search_products(text, uuid, integer)
+RETURNS TABLE(id uuid, name text, barcode text, quantity integer, price numeric, cost numeric, location text, expiration_date date, category_name text, supplier_name text, search_rank real)
+LANGUAGE plpgsql AS $$ BEGIN
+  -- can_access_business_analytics search_rank access denied for this business
+  RETURN;
+END $$;
+CREATE OR REPLACE FUNCTION public.get_product_autocomplete(text, uuid, integer)
+RETURNS TABLE(suggestion text, product_count bigint)
+LANGUAGE plpgsql AS $$ BEGIN
+  -- can_access_business_analytics suggestion
+  RETURN;
+END $$;
+CREATE OR REPLACE FUNCTION public.audit_products_changes()
+RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  -- product_created product_updated product_deleted
+  RETURN NULL;
+END $$;
