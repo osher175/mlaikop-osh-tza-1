@@ -17,9 +17,11 @@ Do not run these again:
 - `docs/v2/inventory-reversal.UNAPPLIED.sql` (applied once; the filename is historical)
 - `docs/v2/historical-inventory-preservation.UNAPPLIED.sql` (applied once on 2026-12-09 by the owner in the SQL editor; the filename is historical). SHA-256 `690327C10272DA6AF57ACAAE85ACAE9A93D13966832F5A52888035EAFCAD283F`. Record: `docs/v2/HI1-production-closeout.md`. A second run is refused by the pre-HI.1 fingerprint guard and must not be attempted. Do not copy this file into `supabase/migrations`.
 - `docs/v2/historical-inventory-report.UNAPPLIED.sql` (applied once on 2026-12-09 by the owner in the SQL editor; the filename is historical). SHA-256 `AC7747DF9ECFD3343D4D30AB7328E50DDF806105D82E8B3D6A2111E6BB9F3CFB`. A second run aborts because the report functions already exist. Do not run it again. Do not copy it into `supabase/migrations`.
+- `docs/v2/s42b2/02-migration.UNAPPLIED.sql` (applied once on 2026-12-10; the filename is historical). SHA-256 `48702E5A0CDB9A9C695807DF9D464546C1FC33A8501BF5C01B238360A86F71AE`. Record: `docs/v2/s42b2-production-closeout.md`. A second run aborts because the catalog objects already exist and the pre-install function fingerprints no longer match. Do not run it again. Do not copy `docs/v2/s42b2` into `supabase/migrations`.
 
 ## Do not apply
 
+- `docs/v2/s42b2/04-rollback.UNAPPLIED.sql` (recovery file only). It was not run in production. It refuses while any tire specification, model, alias, audit event, or confirmation ticket exists. SHA-256 `D19235C3FC8013F0C9088094D5C90DFA89BCD9CF38944377C962F1B306DD07A6`.
 - `docs/v2/historical-inventory-preservation-rollback.UNAPPLIED.sql` (recovery file only). It was not run in production. After the first archive, reactivation audit, non-baseline cost event, or stored quantity span, it refuses and leaves HI.1 in place. Before any of those, it would remove HI.1, so it is not a routine next step.
 - `docs/v2/historical-inventory-report-rollback.UNAPPLIED.sql` (recovery file only). It was not run in production. It drops only the three HI.3 report functions. SHA-256 `7D88A8399718D6D482B1E1B37B529A71C75C77786036E00FBDE7A29E2F77F438`.
 - `docs/v2/quick-sale-transaction.UNAPPLIED.sql`
