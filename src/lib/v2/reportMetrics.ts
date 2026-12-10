@@ -91,8 +91,8 @@ export interface PresentedOverview {
 }
 
 /**
- * The live reports_aggregate profit fields treat a missing cost as zero and
- * subtract it from VAT-inclusive revenue. Those fields are dropped.
+ * Profit stays off this screen. A missing cost makes the SQL profit null,
+ * and a partial profit is not shown as a finished result.
  * Revenue is kept only when no extra filter is active, because that function
  * cannot apply a product, brand, or supplier filter.
  */

@@ -32,8 +32,8 @@ const TOPICS: Record<Topic, { title: string; lead: string; detail: string }> = {
   },
   profit: {
     title: 'רווח גולמי',
-    lead: 'מחזור לפני מע״מ פחות עלות ידועה. זה אינו רווח נקי.',
-    detail: 'הדוח החי מחשב רווח כולל מע״מ ומחליף עלות חסרה ב-0, ולכן המספר אינו מוצג.',
+    lead: 'הרווח אינו מוצג במסך זה. זה אינו רווח אחרי הוצאות תפעול.',
+    detail: 'עלות חסרה אינה הופכת לאפס. רווח לא זמין נשאר לא זמין ואינו מוצג כאפס.',
   },
   margin: {
     title: 'רווחיות גולמית',
@@ -244,7 +244,7 @@ export const ReportsV2: React.FC = () => {
       <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Kpi tone="amber" icon={Package} title="שווי מלאי נוכחי" value={money(report.overview.inventoryValue)} note="עלות ידועה בלבד" loading={report.isLoading} onOpen={() => setTopic('inventory')} />
         <Kpi tone="blue" icon={ShoppingCart} title="הכנסות ממכירות" value={money(report.overview.revenueGross)} note={report.revenueChangePct === null ? 'כולל מע״מ' : `${pct1.format(report.revenueChangePct)}% מול התקופה הקודמת`} loading={report.isLoading} onOpen={() => setTopic('revenue')} />
-        <Kpi tone="mint" icon={BarChart3} title="רווח גולמי" value={money(report.overview.grossProfit)} note="עלות ידועה, לפני מע״מ" loading={report.isLoading} onOpen={() => setTopic('profit')} />
+        <Kpi tone="mint" icon={BarChart3} title="רווח גולמי" value={money(report.overview.grossProfit)} note="לא זמין במסך זה" loading={report.isLoading} onOpen={() => setTopic('profit')} />
         <Kpi tone="green" icon={Coins} title="רווחיות גולמית" value={report.overview.marginPct === null ? null : `${pct1.format(report.overview.marginPct)}%`} note="אינו רווח נקי" loading={report.isLoading} onOpen={() => setTopic('margin')} />
         <Kpi tone="purple" icon={Tag} title="סך הנחות" value={money(report.overview.verifiedDiscount)} note="הנחה מאומתת בלבד" loading={report.isLoading} onOpen={() => setTopic('discount')} />
       </div>

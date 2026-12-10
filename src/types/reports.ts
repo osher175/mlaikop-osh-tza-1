@@ -16,8 +16,10 @@ export interface ReportsData {
   total_added: number;
   total_removed: number;
   total_value: number;
-  gross_profit: number;
-  net_profit: number;
+  /** Ex-VAT profit when every included sale has a known cost. Null means the total is incomplete. */
+  gross_profit: number | null;
+  /** Same ex-VAT profit as gross_profit. Null means the total is incomplete. */
+  net_profit: number | null;
   top_product: string | null;
   suppliers_breakdown: Array<{
     supplier_id: string | null;
@@ -44,10 +46,16 @@ export function isReportsData(data: any): data is ReportsData {
     return false;
   }
 
-  // Check required numeric fields
-  const numericFields = ['total_added', 'total_removed', 'total_value', 'gross_profit', 'net_profit'];
+  const numericFields = ['total_added', 'total_removed', 'total_value'];
   for (const field of numericFields) {
     if (!(field in data) || typeof data[field] !== 'number') {
+      return false;
+    }
+  }
+
+  // A missing cost makes profit null. Null is a withheld total, not a zero.
+  for (const field of ['gross_profit', 'net_profit']) {
+    if (!(field in data) || (data[field] !== null && typeof data[field] !== 'number')) {
       return false;
     }
   }

@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import ExportButtons from '@/components/reports/ExportButtons';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { formatCurrency } from '@/lib/formatCurrency';
+import { reportProfitText } from '@/lib/reportProfitLabel';
 
 const RANGE_OPTIONS: { value: ReportsRange; label: string }[] = [
   { value: 'daily', label: 'יומי' },
@@ -156,9 +157,9 @@ export const OptimizedReports: React.FC = () => {
                       <BarChart3 className="h-5 w-5 text-purple-600" />
                     </div>
                     <div>
-                      <p className="text-sm font-medium text-gray-500">רווח נטו</p>
+                      <p className="text-sm font-medium text-gray-500">רווח גולמי ללא מע״מ</p>
                       <p className="text-2xl font-bold text-purple-600">
-                        {formatCurrency(reportsData.net_profit)}
+                        {reportProfitText(reportsData.net_profit)}
                       </p>
                     </div>
                   </div>
@@ -217,12 +218,12 @@ export const OptimizedReports: React.FC = () => {
                 <CardContent>
                   <div className="space-y-2">
                     <div className="flex justify-between">
-                      <span className="text-sm text-gray-600">רווח גולמי:</span>
-                      <span className="font-medium">{formatCurrency(reportsData.gross_profit)}</span>
+                      <span className="text-sm text-gray-600">רווח גולמי ללא מע״מ:</span>
+                      <span className="font-medium">{reportProfitText(reportsData.gross_profit)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-sm text-gray-600">רווח נטו:</span>
-                      <span className="font-medium">{formatCurrency(reportsData.net_profit)}</span>
+                      <span className="text-sm text-gray-600">אינו רווח אחרי הוצאות תפעול:</span>
+                      <span className="font-medium">{reportProfitText(reportsData.net_profit)}</span>
                     </div>
                   </div>
                 </CardContent>

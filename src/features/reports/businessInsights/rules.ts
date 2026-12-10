@@ -1,5 +1,5 @@
-import { ReportsData } from '@/types/reports';
-import { BusinessInsight } from './types';
+import type { ReportsData } from '@/types/reports';
+import type { BusinessInsight } from './types';
 
 /**
  * All insight rules receive the SAME reportsData that powers
@@ -11,6 +11,7 @@ export function profitChangeRule(
   previous: ReportsData | null,
 ): BusinessInsight | null {
   if (!previous) return null;
+  if (current.net_profit === null || previous.net_profit === null) return null;
 
   const curr = current.net_profit;
   const prev = previous.net_profit;
@@ -28,8 +29,8 @@ export function profitChangeRule(
     id: 'profit_change',
     type: 'profit_change',
     severity: isGrowth ? 'positive' : change < -20 ? 'critical' : 'warning',
-    title: isGrowth ? 'עלייה ברווח הנקי' : 'ירידה ברווח הנקי',
-    description: `הרווח הנקי ${isGrowth ? 'עלה' : 'ירד'} ב-${Math.abs(change).toFixed(1)}% לעומת התקופה הקודמת`,
+    title: isGrowth ? 'עלייה ברווח הגולמי ללא מע״מ' : 'ירידה ברווח הגולמי ללא מע״מ',
+    description: `הרווח הגולמי ללא מע״מ ${isGrowth ? 'עלה' : 'ירד'} ב-${Math.abs(change).toFixed(1)}% לעומת התקופה הקודמת`,
     recommendation: isGrowth
       ? 'המשיכו בקו הנוכחי — בדקו אילו מוצרים תרמו לעלייה'
       : 'בדקו אילו מוצרים או ספקים גורמים לירידה ברווחיות',
@@ -65,8 +66,7 @@ export function topProductDependencyRule(current: ReportsData): BusinessInsight 
 export function lowMarginRule(current: ReportsData): BusinessInsight | null {
   const { gross_profit, total_value } = current;
 
-  // total_value here represents revenue from sales
-  if (total_value === 0 || gross_profit === 0) return null;
+  if (gross_profit === null || total_value === 0 || gross_profit === 0) return null;
 
   // If gross profit is very low relative to total outgoing revenue
   const margin = (gross_profit / total_value) * 100;

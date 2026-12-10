@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { BarChart3, TrendingUp, DollarSign, Package } from 'lucide-react';
 import { formatCurrency } from '@/lib/formatCurrency';
+import { reportProfitText } from '@/lib/reportProfitLabel';
 import { ReportsData } from '@/types/reports';
 
 interface ReportsSummaryCardsProps {
@@ -51,8 +52,8 @@ export const ReportsSummaryCards: React.FC<ReportsSummaryCardsProps> = ({ report
             <div className="flex items-center">
               <TrendingUp className="h-8 w-8 text-blue-600" />
               <div className="mr-4">
-                <p className="text-sm font-medium text-muted-foreground">רווח נטו (לאחר מע״מ)</p>
-                <p className="text-2xl font-bold text-blue-600">{formatCurrency(reportsData.net_profit)}</p>
+                <p className="text-sm font-medium text-muted-foreground">רווח גולמי ללא מע״מ</p>
+                <p className="text-2xl font-bold text-blue-600">{reportProfitText(reportsData.net_profit)}</p>
               </div>
             </div>
           </CardContent>

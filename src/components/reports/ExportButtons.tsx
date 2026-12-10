@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Download, FileText, Table } from 'lucide-react';
 import { ReportsData } from '@/types/reports';
 import { formatCurrency } from '@/lib/formatCurrency';
+import { reportProfitExport, reportProfitText } from '@/lib/reportProfitLabel';
 
 interface ExportButtonsProps {
   reportsData: ReportsData;
@@ -31,9 +32,9 @@ const ExportButtons: React.FC<ExportButtonsProps> = ({ reportsData, selectedRang
       yPosition += 10;
       doc.text('שווי מלאי: ' + formatCurrency(reportsData.total_value), 20, yPosition);
       yPosition += 10;
-      doc.text('רווח גולמי: ' + formatCurrency(reportsData.gross_profit), 20, yPosition);
+      doc.text('רווח גולמי ללא מע״מ: ' + reportProfitText(reportsData.gross_profit), 20, yPosition);
       yPosition += 10;
-      doc.text('רווח נטו: ' + formatCurrency(reportsData.net_profit), 20, yPosition);
+      doc.text('אינו רווח אחרי הוצאות תפעול: ' + reportProfitText(reportsData.net_profit), 20, yPosition);
       yPosition += 10;
       
       if (reportsData.top_product) {
@@ -58,8 +59,8 @@ const ExportButtons: React.FC<ExportButtonsProps> = ({ reportsData, selectedRang
         ['סה"כ נכנסו', reportsData.total_added],
         ['סה"כ יצאו', reportsData.total_removed],
         ['שווי מלאי', reportsData.total_value],
-        ['רווח גולמי', reportsData.gross_profit],
-        ['רווח נטו', reportsData.net_profit],
+        ['רווח גולמי ללא מע״מ', reportProfitExport(reportsData.gross_profit)],
+        ['אינו רווח אחרי הוצאות תפעול', reportProfitExport(reportsData.net_profit)],
         ['המוצר הפופולרי ביותר', reportsData.top_product || 'לא זמין'],
       ];
 
