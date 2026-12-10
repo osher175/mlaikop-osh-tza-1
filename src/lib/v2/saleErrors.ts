@@ -54,6 +54,9 @@ export function hebrewSaleError(error: unknown): string {
   if (text.includes('insufficient stock') || code === '23514') {
     return 'אין מספיק מלאי לאחד המוצרים. העסקה לא נשמרה והמלאי לא השתנה.';
   }
+  if (text.includes('invalid sale line total')) {
+    return 'סכום השורה אינו תקין. העסקה לא נשמרה.';
+  }
   if (text.includes('invalid sale line') || text.includes('invalid quantity') || text.includes('invalid quick sale') || text.includes('price')) {
     return 'מחיר או כמות אינם תקינים. העסקה לא נשמרה.';
   }

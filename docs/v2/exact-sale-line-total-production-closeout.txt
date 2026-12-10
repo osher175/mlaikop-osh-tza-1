@@ -1,0 +1,42 @@
+MLAIKO — Exact Sale Line Total
+Production installation closeout. Functional acceptance is still pending.
+
+Installed on production. This file does not reapply the migration.
+
+
+PRODUCTION EVIDENCE
+
+Preflight: PASS, 10/10.
+The installed complete_quick_sale definition and its privileges were verified before the migration.
+Physical backup: 2026-12-10 05:20:06 UTC.
+Migration: Success. No rows returned.
+
+Original verification: FAIL.
+reasons:
+- average_unit_allowed
+- previous_rows_allowed
+
+That original result remains FAIL. It is not a PASS.
+
+Supplemental read-only inspection of sale_lines_money_check found the constraint validated and containing both monetary rules:
+
+- line_revenue_gross_ils = round(unit_price_gross_ils * quantity, 2)
+- quantity <> 0 AND unit_price_gross_ils = round(line_revenue_gross_ils / NULLIF(quantity, 0), 2)
+
+The VAT, net revenue, and cost constraints remain intact.
+
+The two failures came from pg_get_constraintdef formatting. PostgreSQL prints the same rules with grouping parentheses and ::numeric casts, so the original exact text comparisons did not match. The supplemental inspection is the structural confirmation of the installed check.
+
+
+LOCAL VERIFICATION CORRECTION
+
+docs/v2/exact-sale-line-total-verify.READONLY.sql now compares a normalized constraint definition. Casts, whitespace, and grouping parentheses are removed before the two monetary comparisons. Every other check is unchanged.
+
+This corrected script was not run on production. Do not rerun the migration. Do not execute the rollback.
+
+
+NOT DONE
+
+No production test sale was created.
+The new sale screen was not published.
+Functional production acceptance remains pending.

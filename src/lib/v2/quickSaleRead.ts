@@ -9,7 +9,7 @@ const PAGE = 1000;
  * Returns nothing while the activation gate is closed.
  * Discount columns are selected only on that path. They exist after
  * docs/v2/sale-list-price-snapshot.UNAPPLIED.sql. Do not open this gate before that file.
- * Line gross is the sale amount. Header totals are not summed here.
+ * line_revenue_gross_ils is the amount paid. It is not recomputed from the unit price.
  * Legacy inventory_actions stay in the other query. Quick-sale movements leave
  * sale_total_ils null, so that query does not count them a second time.
  */
@@ -36,6 +36,7 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
     product_id: string;
     quantity: number;
     unit_price_gross_ils: number;
+    line_revenue_gross_ils: number;
     unit_cost_ils: number | null;
     list_unit_gross_ils: number | null;
     discount_ils: number | null;
@@ -44,7 +45,7 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
   for (let offset = 0; offset < ids.length * 50; offset += PAGE) {
     const { data, error: lineError } = await supabase
       .from('sale_lines')
-      .select('id, transaction_id, product_id, quantity, unit_price_gross_ils, unit_cost_ils, list_unit_gross_ils, discount_ils, discount_percent')
+      .select('id, transaction_id, product_id, quantity, unit_price_gross_ils, line_revenue_gross_ils, unit_cost_ils, list_unit_gross_ils, discount_ils, discount_percent')
       .eq('business_id', businessId)
       .in('transaction_id', ids)
       .range(offset, offset + PAGE - 1);
@@ -60,7 +61,7 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
       timestamp: txn.sold_at,
       product_id: line.product_id,
       quantity_changed: -Math.abs(line.quantity),
-      sale_total_ils: Math.round((line.unit_price_gross_ils * line.quantity + Number.EPSILON) * 100) / 100,
+      sale_total_ils: line.line_revenue_gross_ils,
       cost_snapshot_ils: line.unit_cost_ils,
       cost_known: line.unit_cost_ils !== null,
       salesperson_employee_id: txn.salesperson_employee_id,

@@ -15,7 +15,9 @@ import { reactivationConfirmation, requiresReactivation } from '@/lib/v2/archive
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { partialReturnQuantityValid, supplierReturnQuantityValid } from '@/lib/v2/quantityRules';
-import { defaultRange, isValidDay, VAT_RATE, type DayRange } from '@/lib/v2/dashboardMetrics';
+import { defaultRange, isValidDay, type DayRange } from '@/lib/v2/dashboardMetrics';
+import { revenueExVat } from '@/lib/v2/reportMetrics';
+import { agorotToNumber, saleProfitAgorot } from '@/lib/v2/saleMoney';
 import {
   classifyJournal, isLegacySale, isPurchaseReceipt, isQuickSaleStockMove, kindLabel, knownUnitCost, movementBalance, movementEmployeeId, movementTotal, movementUnitPrice, type JournalAction, type JournalKind,
 } from '@/lib/v2/movementJournal';
@@ -330,8 +332,10 @@ const lineSaleProfit = (row: JournalAction) => {
   if (!isLegacySale(row) || row.sale_total_ils === null) return null;
   const cost = knownUnitCost(row);
   if (cost === null) return { profit: null as number | null, margin: null as number | null };
-  const net = row.sale_total_ils / (1 + VAT_RATE);
-  const profit = net - cost * Math.abs(row.quantity_changed);
+  const net = revenueExVat(row.sale_total_ils);
+  const profitAgorot = net === null ? null : saleProfitAgorot(row.sale_total_ils, cost, row.quantity_changed);
+  if (net === null || profitAgorot === null) return { profit: null as number | null, margin: null as number | null };
+  const profit = agorotToNumber(BigInt(profitAgorot));
   return { profit, margin: net > 0 ? profit / net : null };
 };
 

@@ -1,7 +1,10 @@
 /**
  * Browser-only quick-sale draft. It is not a sale.
  * Scoped to one business and never sent to the database while persistence is closed.
+ * The last price field the cashier edits is authoritative. A line total is the amount paid.
  */
+import { formatAgorot, formatAverageUnit, lineAgorotFromTotal, lineAgorotFromUnit, numberToDecimalText, type PriceBasis } from '@/lib/v2/saleMoney';
+
 export type Axle = 'single' | 'front' | 'rear';
 
 export interface DraftLine {
@@ -14,6 +17,14 @@ export interface DraftLine {
   available: number;
   /** Catalog price treated as VAT-inclusive, matching sale_total_ils. Null when the product has no price. */
   unitPriceGross: number | null;
+  /** Which price field was edited last. Absent drafts were saved before line totals existed and are unit prices. */
+  priceBasis?: PriceBasis;
+  /** Exact unit-price text when priceBasis is unit. */
+  unitPriceInput?: string;
+  /** Exact line-total text when priceBasis is total. */
+  lineTotalInput?: string;
+  /** Parsed line total in agorot. Null while the current text is empty or invalid. */
+  lineTotalAgorot?: number | null;
   /** Catalog price at the moment the line was added. Editing the charged price does not change it. Null stays unknown. */
   listUnitGross: number | null;
   /** Product cost as stored. Null is unknown. Zero is kept as zero and is not rewritten to null. */
@@ -55,8 +66,9 @@ const read = (businessId: string): SaleDraft => {
     if (raw) {
       const parsed = JSON.parse(raw) as SaleDraft;
       if (parsed?.businessId === businessId && Array.isArray(parsed.lines) && parsed.idempotencyKey) {
-        memory.set(businessId, parsed);
-        return parsed;
+        const normalized = { ...parsed, lines: parsed.lines.map(normalizeDraftLine) };
+        memory.set(businessId, normalized);
+        return normalized;
       }
     }
   } catch {
@@ -84,12 +96,61 @@ export const subscribeSaleDraft = (listener: () => void) => {
   return () => listeners.delete(listener);
 };
 
-/** The values sent to complete_quick_sale. Display fields do not change the key. */
+/** The values sent to complete_quick_sale. The saved line total changes the key. */
 const salePayload = (draft: SaleDraft) => JSON.stringify({
   notes: draft.notes,
   salespersonEmployeeId: draft.salespersonEmployeeId,
-  lines: draft.lines.map((line) => [line.productId, line.quantity, line.unitPriceGross, line.axle]),
+  lines: draft.lines.map((line) => [
+    line.productId,
+    line.quantity,
+    line.priceBasis ?? 'unit',
+    line.unitPriceInput ?? null,
+    line.lineTotalInput ?? null,
+    line.lineTotalAgorot ?? null,
+    line.axle,
+  ]),
 });
+
+export function normalizeDraftLine(line: DraftLine): DraftLine {
+  if (line.priceBasis === 'unit' || line.priceBasis === 'total') return line;
+  const input = line.unitPriceGross === null ? '' : (numberToDecimalText(line.unitPriceGross) ?? '');
+  return {
+    ...line,
+    priceBasis: 'unit',
+    unitPriceInput: input,
+    lineTotalAgorot: input === '' ? null : numberOrNull(lineAgorotFromUnit(input, line.quantity)),
+  };
+}
+
+const numberOrNull = (value: bigint | null) => (value === null ? null : Number(value));
+
+export function repriceLine(line: DraftLine, quantity: number): DraftLine {
+  if ((line.priceBasis ?? 'unit') === 'total') return { ...line, quantity };
+  const input = line.unitPriceInput ?? (line.unitPriceGross === null ? '' : (numberToDecimalText(line.unitPriceGross) ?? ''));
+  return {
+    ...line,
+    quantity,
+    priceBasis: 'unit',
+    unitPriceInput: input,
+    lineTotalInput: undefined,
+    lineTotalAgorot: input === '' ? null : numberOrNull(lineAgorotFromUnit(input, quantity)),
+  };
+}
+
+export function unitFieldText(line: DraftLine): string {
+  if (line.priceBasis === 'total' && typeof line.lineTotalAgorot === 'number' && Number.isSafeInteger(line.lineTotalAgorot)) {
+    return formatAverageUnit(line.lineTotalAgorot, line.quantity);
+  }
+  if (line.unitPriceInput !== undefined) return line.unitPriceInput;
+  if (line.unitPriceGross === null) return '';
+  return numberToDecimalText(line.unitPriceGross) ?? '';
+}
+
+export function totalFieldText(line: DraftLine): string {
+  if (line.priceBasis === 'total' && line.lineTotalInput !== undefined) return line.lineTotalInput;
+  if (typeof line.lineTotalAgorot === 'number' && Number.isSafeInteger(line.lineTotalAgorot)) return formatAgorot(line.lineTotalAgorot);
+  return '';
+}
 
 const update = (businessId: string, change: (draft: SaleDraft) => SaleDraft) => {
   const current = read(businessId);
@@ -112,14 +173,24 @@ export const addDraftLine = (businessId: string, line: Omit<DraftLine, 'key' | '
     const quantity = Math.min(Math.max(1, Math.floor(line.quantity)), room);
     if (quantity < 1) return draft;
     if (existing) {
+      const quantityNext = existing.quantity + quantity;
       return {
         ...draft,
         lines: draft.lines.map((item) => item.key === existing.key
-          ? { ...item, ...line, key: item.key, quantity: item.quantity + quantity, listUnitGross: item.listUnitGross ?? null }
+          ? repriceLine({
+            ...item,
+            ...line,
+            key: item.key,
+            listUnitGross: item.listUnitGross ?? null,
+            priceBasis: 'unit',
+            unitPriceInput: undefined,
+            lineTotalInput: undefined,
+            lineTotalAgorot: null,
+          }, quantityNext)
           : item),
       };
     }
-    return { ...draft, lines: [...draft.lines, { ...line, key: crypto.randomUUID(), quantity }] };
+    return { ...draft, lines: [...draft.lines, repriceLine({ ...line, key: crypto.randomUUID(), priceBasis: 'unit' }, quantity)] };
   });
 };
 
@@ -130,16 +201,39 @@ export const setDraftQuantity = (businessId: string, key: string, quantity: numb
       if (line.key !== key) return [line];
       const others = quantityOnDraft(draft, line.productId, line.key);
       const next = Math.min(Math.max(0, Math.floor(quantity)), Math.max(0, line.available - others));
-      return next < 1 ? [] : [{ ...line, quantity: next }];
+      return next < 1 ? [] : [repriceLine(line, next)];
     }),
   }));
 };
 
-export const setDraftPrice = (businessId: string, key: string, unitPriceGross: number | null) => {
+export const setDraftUnitPrice = (businessId: string, key: string, raw: string) => {
   update(businessId, (draft) => ({
     ...draft,
-    lines: draft.lines.map((line) => line.key === key ? { ...line, unitPriceGross } : line),
+    lines: draft.lines.map((line) => line.key === key ? {
+      ...line,
+      priceBasis: 'unit',
+      unitPriceInput: raw,
+      lineTotalInput: undefined,
+      lineTotalAgorot: numberOrNull(lineAgorotFromUnit(raw, line.quantity)),
+    } : line),
   }));
+};
+
+export const setDraftLineTotal = (businessId: string, key: string, raw: string) => {
+  update(businessId, (draft) => ({
+    ...draft,
+    lines: draft.lines.map((line) => line.key === key ? {
+      ...line,
+      priceBasis: 'total',
+      lineTotalInput: raw,
+      unitPriceInput: undefined,
+      lineTotalAgorot: numberOrNull(lineAgorotFromTotal(raw, line.quantity)),
+    } : line),
+  }));
+};
+
+export const setDraftPrice = (businessId: string, key: string, unitPriceGross: number | null) => {
+  setDraftUnitPrice(businessId, key, unitPriceGross === null ? '' : (numberToDecimalText(unitPriceGross) ?? ''));
 };
 
 export const removeDraftLine = (businessId: string, key: string) => {

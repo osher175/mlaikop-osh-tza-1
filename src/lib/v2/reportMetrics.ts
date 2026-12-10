@@ -1,4 +1,5 @@
 import { VAT_RATE } from '@/lib/v2/dashboardMetrics';
+import { agorotToNumber, moneyNumberToAgorot, netAgorotFromGross } from '@/lib/v2/saleMoney';
 import { knownStoredDiscount, type StoredDiscountRow } from '@/lib/v2/saleDiscount';
 
 export const VAT_DIVISOR = 1 + VAT_RATE;
@@ -19,7 +20,9 @@ export function revenueChangePct(current: number | null, previous: number | null
 
 export function revenueExVat(gross: number | null): number | null {
   if (gross === null || !Number.isFinite(gross)) return null;
-  return gross / VAT_DIVISOR;
+  const agorot = moneyNumberToAgorot(gross);
+  if (agorot === null) return null;
+  return agorotToNumber(netAgorotFromGross(BigInt(agorot)));
 }
 
 /**
@@ -33,7 +36,12 @@ export function grossProfitExVat(
 ): number | null {
   if (revenueGross === null || unitCost === null) return null;
   if (!Number.isFinite(revenueGross) || !Number.isFinite(unitCost) || !Number.isFinite(quantity)) return null;
-  return revenueExVat(revenueGross)! - unitCost * Math.abs(quantity);
+  const grossAgorot = moneyNumberToAgorot(revenueGross);
+  const costAgorot = moneyNumberToAgorot(unitCost);
+  if (grossAgorot === null || costAgorot === null) return null;
+  const net = netAgorotFromGross(BigInt(grossAgorot));
+  const profit = net - BigInt(costAgorot) * BigInt(Math.abs(Math.trunc(quantity)));
+  return agorotToNumber(profit);
 }
 
 export function marginPct(profit: number | null, revenueGross: number | null): number | null {

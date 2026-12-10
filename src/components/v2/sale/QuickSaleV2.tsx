@@ -10,16 +10,16 @@ import { useEmployees } from '@/hooks/v2/useEmployees';
 import { useSaleDraft } from '@/hooks/v2/useSaleDraft';
 import { QUICK_SALE_PERSISTENCE_READY } from '@/lib/v2/employeeAttribution';
 import {
-  addDraftLine, clearSaleDraft, quantityOnDraft, removeDraftLine, setDraftNotes, setDraftPrice, setDraftQuantity, setDraftSalesperson,
+  addDraftLine, clearSaleDraft, quantityOnDraft, removeDraftLine, setDraftLineTotal, setDraftNotes, setDraftQuantity, setDraftSalesperson, setDraftUnitPrice, totalFieldText, unitFieldText,
 } from '@/lib/v2/saleDraft';
 import { quoteDraft } from '@/lib/v2/saleQuote';
+import { agorotToNumber, lineDiscountAgorot, resolveLineMoney } from '@/lib/v2/saleMoney';
 import { completeQuickSale } from '@/lib/v2/quickSaleWrite';
 import { UNKNOWN_COST_SALE_MESSAGE } from '@/lib/v2/legacyInventoryWrite';
 import { reverseQuickSale } from '@/lib/v2/quickSaleReverse';
 import { reactivationConfirmation, requiresReactivation } from '@/lib/v2/archivedProduct';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
-import { snapshotSaleDiscount } from '@/lib/v2/saleDiscount';
 import { sizeFromName } from '@/components/v2/inventory/InventoryV2';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
 import { Bidi, CurrencyValue } from '@/components/v2/Display';
@@ -148,14 +148,14 @@ export const QuickSaleV2: React.FC = () => {
           <section className="rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-4 space-y-2 text-sm">
             <h2 className="font-extrabold text-base">סיכום העסקה</h2>
             <SummaryRow label="כמות צמיגים" value={String(quote.units)} strong />
-            <SummaryRow label="מחיר לפני מע״מ" value={quote.net === null ? '—' : ils.format(quote.net)} />
-            <SummaryRow label={`מע״מ ${pct.format(quote.vatRate * 100)}%`} value={quote.vat === null ? '—' : ils.format(quote.vat)} />
-            <SummaryRow label="מחיר כולל מע״מ" value={quote.gross === null ? '—' : ils.format(quote.gross)} strong />
+            <SummaryRow label="מחיר לפני מע״מ" value={quote.netText === null ? '—' : ils.format(Number(quote.netText))} />
+            <SummaryRow label={`מע״מ ${pct.format(quote.vatRate * 100)}%`} value={quote.vatText === null ? '—' : ils.format(Number(quote.vatText))} />
+            <SummaryRow label="מחיר כולל מע״מ" value={quote.grossText === null ? '—' : ils.format(Number(quote.grossText))} strong />
             <SummaryRow label="עלות ידועה" value={quote.knownCost === null ? 'לא ידוע' : ils.format(quote.knownCost)} />
             <div className={`rounded-2xl px-3 py-3 ${quote.costComplete && quote.knownProfit !== null ? 'bg-[#e9f9ef]' : 'bg-v2-table-head'}`}>
               <div className="flex items-center justify-between gap-3">
                 <span className="font-bold">רווח גולמי</span>
-                <bdi className="text-xl font-extrabold">{quote.knownProfit === null ? 'לא ידוע' : ils.format(quote.knownProfit)}</bdi>
+                <bdi className="text-xl font-extrabold">{quote.knownProfitText === null ? 'לא ידוע' : ils.format(Number(quote.knownProfitText))}</bdi>
               </div>
               <p className="text-xs mt-1 text-v2-muted">
                 {draft.lines.length === 0 ? 'אין עדיין שורות בעסקה.' : quote.marginPct === null ? 'שיעור הרווח אינו מוצג כי כיסוי העלות אינו מלא.' : `שיעור רווח ${pct.format(quote.marginPct)}%`}
@@ -208,7 +208,8 @@ export const QuickSaleV2: React.FC = () => {
 
           {draft.lines.length === 0 && <p className="rounded-[18px] border border-dashed border-v2-border bg-v2-surface px-4 py-8 text-center text-sm text-v2-muted">עדיין אין מוצרים בעסקה.</p>}
           {draft.lines.map((line) => {
-            const lineTotal = line.unitPriceGross === null ? null : Math.round((line.unitPriceGross * line.quantity + Number.EPSILON) * 100) / 100;
+            const money = resolveLineMoney(line);
+            const discount = money.ok ? lineDiscountAgorot(line.listUnitGross, money.totalAgorot, line.quantity) : null;
             return (
               <article key={line.key} className="rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-4">
                 <div className="flex items-start gap-3">
@@ -224,7 +225,7 @@ export const QuickSaleV2: React.FC = () => {
                     <span className="mt-2 inline-flex rounded-full bg-[#e9f9ef] px-2.5 py-1 text-xs font-bold text-v2-green">במלאי {line.available}</span>
                   </div>
                 </div>
-                <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 text-sm">
                   <label>כמות
                     <span className="mt-1 flex items-center gap-1">
                       <button type="button" aria-label="הפחתה" className="h-10 w-10 rounded-full border border-v2-border" onClick={() => setDraftQuantity(businessId, line.key, line.quantity - 1)}><Minus className="h-4 w-4 mx-auto" /></button>
@@ -232,35 +233,45 @@ export const QuickSaleV2: React.FC = () => {
                       <button type="button" aria-label="הוספה" className="h-10 w-10 rounded-full border border-v2-border" onClick={() => setDraftQuantity(businessId, line.key, line.quantity + 1)}><Plus className="h-4 w-4 mx-auto" /></button>
                     </span>
                   </label>
-                  <label>מחיר ליחידה
+                  <label>{line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
                     {canPrice ? (
-                      <input type="number" min={0} max={9999999.99} step="0.01" className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2" value={line.unitPriceGross ?? ''} onChange={(event) => {
-                        if (event.target.value === '') {
-                          setDraftPrice(businessId, line.key, null);
-                          return;
-                        }
-                        const next = Number(event.target.value);
-                        if (!Number.isFinite(next) || next < 0) return;
-                        setDraftPrice(businessId, line.key, next);
-                      }} />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        aria-label={line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
+                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2"
+                        value={unitFieldText(line)}
+                        onChange={(event) => setDraftUnitPrice(businessId, line.key, event.target.value)}
+                      />
                     ) : (
-                      <p className="mt-2 font-semibold">{line.unitPriceGross === null ? 'אין מחיר, ואין הרשאה לקבוע אותו.' : ils.format(line.unitPriceGross)}</p>
+                      <p className="mt-2 font-semibold">{unitFieldText(line) === '' ? 'אין מחיר, ואין הרשאה לקבוע אותו.' : unitFieldText(line)}</p>
                     )}
+                  </label>
+                  <label>סכום שורה
+                    {canPrice ? (
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        aria-label="סכום שורה"
+                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-lg font-extrabold text-v2-primary-dark"
+                        value={totalFieldText(line)}
+                        onChange={(event) => setDraftLineTotal(businessId, line.key, event.target.value)}
+                      />
+                    ) : (
+                      <p className="mt-2 text-lg font-extrabold text-v2-primary-dark">{money.ok ? ils.format(agorotToNumber(BigInt(money.totalAgorot))) : '—'}</p>
+                    )}
+                    <p className="mt-1 text-xs text-v2-muted">הסכום הזה נשמר בעסקה.</p>
                   </label>
                   <div>עלות ליחידה
                     <p className="mt-2 font-semibold">{costHidden ? 'מוסתר' : line.unitCost === null ? 'לא ידוע' : ils.format(line.unitCost)}</p>
                   </div>
                   <div>הנחה
-                    <p className="mt-2 font-semibold">{(() => {
-                      const shot = snapshotSaleDiscount(line.listUnitGross ?? null, lineTotal ?? 0, line.quantity);
-                      if (line.listUnitGross == null || shot.discountIls === null) return 'מחיר מחירון לא ידוע';
-                      return shot.discountIls === 0 ? 'אין הנחה' : ils.format(shot.discountIls);
-                    })()}</p>
-                  </div>
-                  <div>סה״כ שורה
-                    <p className="mt-2 text-lg font-extrabold text-v2-primary-dark">{lineTotal === null ? '—' : ils.format(lineTotal)}</p>
+                    <p className="mt-2 font-semibold">{discount === null ? 'מחיר מחירון לא ידוע' : discount === 0 ? 'אין הנחה' : ils.format(agorotToNumber(BigInt(discount)))}</p>
                   </div>
                 </div>
+                {money.ok === false && <p className="mt-2 text-sm font-semibold text-v2-red">{money.message}</p>}
               </article>
             );
           })}

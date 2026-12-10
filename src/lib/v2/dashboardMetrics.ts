@@ -4,6 +4,8 @@
 // missing or zero snapshot is unknown. A legacy_sale_request row sets cost_known
 // so a stored 0 stays a real zero and null stays unknown.
 
+import { agorotToNumber, moneyNumberToAgorot, netAgorotFromGross, saleProfitAgorot } from '@/lib/v2/saleMoney';
+
 export const BUSINESS_TZ = 'Asia/Jerusalem';
 export const VAT_RATE = 0.18;
 export const DEFAULT_LOW_STOCK_THRESHOLD = 5;
@@ -96,7 +98,10 @@ const hasCost = (r: SaleRow) => {
   if (r.cost_known === true) return r.cost_snapshot_ils !== null;
   return r.cost_snapshot_ils !== null && r.cost_snapshot_ils > 0;
 };
-const rowProfit = (r: SaleRow) => (r.sale_total_ils as number) / (1 + VAT_RATE) - (r.cost_snapshot_ils as number) * Math.abs(r.quantity_changed);
+const rowProfitAgorot = (r: SaleRow): number | null => {
+  if (r.sale_total_ils === null || r.cost_snapshot_ils === null) return null;
+  return saleProfitAgorot(r.sale_total_ils, r.cost_snapshot_ils, r.quantity_changed);
+};
 
 export interface PeriodSummary {
   revenueGross: number;          // VAT-inclusive, rows with a recorded sale amount
@@ -109,14 +114,27 @@ export interface PeriodSummary {
 }
 
 export function summarize(rows: SaleRow[]): PeriodSummary {
-  let revenueGross = 0, units = 0, rowsWithoutRevenue = 0, knownRev = 0, knownProfit = 0, knownCount = 0;
+  let units = 0, rowsWithoutRevenue = 0, knownCount = 0;
+  let revenueAgorot = 0n, knownRevAgorot = 0n, knownProfitAgorot = 0n, knownNetAgorot = 0n;
   for (const r of rows) {
     units += Math.abs(r.quantity_changed);
     if (r.sale_total_ils === null) { rowsWithoutRevenue++; continue; }
-    revenueGross += r.sale_total_ils;
-    if (hasCost(r)) { knownRev += r.sale_total_ils; knownProfit += rowProfit(r); knownCount++; }
+    const gross = moneyNumberToAgorot(r.sale_total_ils);
+    if (gross === null) { rowsWithoutRevenue++; continue; }
+    revenueAgorot += BigInt(gross);
+    if (!hasCost(r) || r.cost_snapshot_ils === null) continue;
+    const profit = rowProfitAgorot(r);
+    const cost = moneyNumberToAgorot(r.cost_snapshot_ils);
+    if (profit === null || cost === null) continue;
+    knownRevAgorot += BigInt(gross);
+    knownNetAgorot += netAgorotFromGross(BigInt(gross));
+    knownProfitAgorot += BigInt(profit);
+    knownCount++;
   }
-  const knownNet = knownRev / (1 + VAT_RATE);
+  const revenueGross = agorotToNumber(revenueAgorot);
+  const knownRev = agorotToNumber(knownRevAgorot);
+  const knownProfit = agorotToNumber(knownProfitAgorot);
+  const knownNet = agorotToNumber(knownNetAgorot);
   return {
     revenueGross, rowsWithoutRevenue, units, saleCount: rows.length,
     grossProfit: knownCount ? knownProfit : null,
@@ -129,18 +147,25 @@ export interface DailyPoint { day: string; revenue: number; profit: number | nul
 
 /** Every day in range present (zero revenue on empty days). Profit null when no cost-known sale that day. */
 export function dailySeries(rows: SaleRow[], range: DayRange): DailyPoint[] {
-  const map = new Map<string, { revenue: number; profit: number; known: number; unknown: number }>();
-  for (let d = range.from; d <= range.to; d = addDays(d, 1)) map.set(d, { revenue: 0, profit: 0, known: 0, unknown: 0 });
+  const map = new Map<string, { revenue: bigint; profit: bigint; known: number; unknown: number }>();
+  for (let d = range.from; d <= range.to; d = addDays(d, 1)) map.set(d, { revenue: 0n, profit: 0n, known: 0, unknown: 0 });
   for (const r of rows) {
     if (!r.timestamp || r.sale_total_ils === null) continue;
     const e = map.get(businessDayKey(r.timestamp));
     if (!e) continue;
-    e.revenue += r.sale_total_ils;
-    if (hasCost(r)) { e.profit += rowProfit(r); e.known++; } else e.unknown++;
+    const gross = moneyNumberToAgorot(r.sale_total_ils);
+    if (gross === null) continue;
+    e.revenue += BigInt(gross);
+    if (hasCost(r)) {
+      const profit = rowProfitAgorot(r);
+      if (profit === null) { e.unknown++; continue; }
+      e.profit += BigInt(profit);
+      e.known++;
+    } else e.unknown++;
   }
   return [...map.entries()].map(([day, e]) => ({
-    day, revenue: e.revenue,
-    profit: e.known ? e.profit : e.unknown ? null : 0,
+    day, revenue: agorotToNumber(e.revenue),
+    profit: e.known ? agorotToNumber(e.profit) : e.unknown ? null : 0,
     complete: e.unknown === 0,
   }));
 }
@@ -149,11 +174,16 @@ export interface ProductProfit { product_id: string; units: number; profit: numb
 
 /** Ranked only by known profit; products whose every sale lacks cost are excluded and counted. */
 export function topProductsByProfit(rows: SaleRow[], limit = 5) {
-  const map = new Map<string, ProductProfit & { known: number }>();
+  const map = new Map<string, ProductProfit & { known: number; profitAgorot: bigint }>();
   for (const r of rows) {
-    const e = map.get(r.product_id) ?? { product_id: r.product_id, units: 0, profit: 0, unknownCostUnits: 0, known: 0 };
+    const e = map.get(r.product_id) ?? { product_id: r.product_id, units: 0, profit: 0, unknownCostUnits: 0, known: 0, profitAgorot: 0n };
     e.units += Math.abs(r.quantity_changed);
-    if (hasCost(r)) { e.profit += rowProfit(r); e.known++; } else e.unknownCostUnits += Math.abs(r.quantity_changed);
+    if (hasCost(r)) {
+      const profit = rowProfitAgorot(r);
+      if (profit !== null) { e.profitAgorot += BigInt(profit); e.known++; }
+      else e.unknownCostUnits += Math.abs(r.quantity_changed);
+    } else e.unknownCostUnits += Math.abs(r.quantity_changed);
+    e.profit = agorotToNumber(e.profitAgorot);
     map.set(r.product_id, e);
   }
   const all = [...map.values()];
@@ -225,38 +255,44 @@ export interface EmployeeAnalytics {
  */
 export function employeeAnalytics(rows: AttributedSaleRow[]): EmployeeAnalytics {
   const business = summarize(rows);
-  const map = new Map<string, { revenue: number; knownRev: number; knownProfit: number; known: number; units: number; txns: Set<string> }>();
+  const map = new Map<string, { revenue: bigint; knownRev: bigint; knownProfit: bigint; knownNet: bigint; known: number; units: number; txns: Set<string> }>();
   const products = new Map<string, EmployeeProductStat>();
   const daily = new Map<string, EmployeeDayStat>();
   const unattributedTxns = new Set<string>();
-  let attributedRevenue = 0;
-  let unattributedRevenue = 0;
+  let attributedAgorot = 0n;
+  let unattributedAgorot = 0n;
 
   rows.forEach((r, index) => {
     if (r.sale_total_ils === null) return;
     const employeeId = r.salesperson_employee_id;
     const txnKey = r.transaction_id ? `t:${r.transaction_id}` : `r:${index}`;
     const units = Math.abs(r.quantity_changed);
+    const gross = moneyNumberToAgorot(r.sale_total_ils);
+    if (gross === null) return;
     if (!employeeId) {
-      unattributedRevenue += r.sale_total_ils;
+      unattributedAgorot += BigInt(gross);
       unattributedTxns.add(txnKey);
     } else {
-      attributedRevenue += r.sale_total_ils;
-      const e = map.get(employeeId) ?? { revenue: 0, knownRev: 0, knownProfit: 0, known: 0, units: 0, txns: new Set<string>() };
-      e.revenue += r.sale_total_ils;
+      attributedAgorot += BigInt(gross);
+      const e = map.get(employeeId) ?? { revenue: 0n, knownRev: 0n, knownProfit: 0n, knownNet: 0n, known: 0, units: 0, txns: new Set<string>() };
+      e.revenue += BigInt(gross);
       e.units += units;
       e.txns.add(txnKey);
       if (hasCost(r)) {
-        e.knownRev += r.sale_total_ils;
-        e.knownProfit += rowProfit(r);
-        e.known++;
+        const profit = rowProfitAgorot(r);
+        if (profit !== null) {
+          e.knownRev += BigInt(gross);
+          e.knownNet += netAgorotFromGross(BigInt(gross));
+          e.knownProfit += BigInt(profit);
+          e.known++;
+        }
       }
       map.set(employeeId, e);
     }
 
     const productKey = `${employeeId ?? ''}|${r.product_id}`;
     const product = products.get(productKey) ?? { employeeId, productId: r.product_id, revenueGross: 0, units: 0 };
-    product.revenueGross += r.sale_total_ils;
+    product.revenueGross = agorotToNumber(BigInt(moneyNumberToAgorot(product.revenueGross) ?? 0) + BigInt(gross));
     product.units += units;
     products.set(productKey, product);
 
@@ -264,25 +300,30 @@ export function employeeAnalytics(rows: AttributedSaleRow[]): EmployeeAnalytics 
       const day = businessDayKey(r.timestamp);
       const dayKey = `${day}|${employeeId ?? ''}`;
       const point = daily.get(dayKey) ?? { day, employeeId, revenueGross: 0 };
-      point.revenueGross += r.sale_total_ils;
+      point.revenueGross = agorotToNumber(BigInt(moneyNumberToAgorot(point.revenueGross) ?? 0) + BigInt(gross));
       daily.set(dayKey, point);
     }
   });
+  const attributedRevenue = agorotToNumber(attributedAgorot);
+  const unattributedRevenue = agorotToNumber(unattributedAgorot);
 
   const performances = [...map.entries()].map(([employeeId, e]): EmployeePerformance => {
-    const knownNet = e.knownRev / (1 + VAT_RATE);
+    const revenueGross = agorotToNumber(e.revenue);
+    const knownRev = agorotToNumber(e.knownRev);
+    const knownProfit = agorotToNumber(e.knownProfit);
+    const knownNet = agorotToNumber(e.knownNet);
     const transactions = e.txns.size;
-    const costCoveragePct = e.revenue > 0 ? (e.knownRev / e.revenue) * 100 : null;
+    const costCoveragePct = revenueGross > 0 ? (knownRev / revenueGross) * 100 : null;
     const costComplete = costCoveragePct !== null && costCoveragePct >= 99.95;
     return {
       employeeId,
-      revenueGross: e.revenue,
-      grossProfit: e.known ? e.knownProfit : null,
-      marginPct: e.known && costComplete && knownNet > 0 ? (e.knownProfit / knownNet) * 100 : null,
+      revenueGross,
+      grossProfit: e.known ? knownProfit : null,
+      marginPct: e.known && costComplete && knownNet > 0 ? (knownProfit / knownNet) * 100 : null,
       costCoveragePct,
       transactions,
       tiresSold: e.units,
-      averageTransactionValue: transactions > 0 ? e.revenue / transactions : null,
+      averageTransactionValue: transactions > 0 ? revenueGross / transactions : null,
       rank: null,
     };
   });
