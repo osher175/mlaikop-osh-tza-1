@@ -82,22 +82,107 @@ const confirmationFailure = async (
   return error;
 };
 
-export const loadCatalogChoices = async (brandId: string | null) => {
-  const [brands, aliases, models] = await Promise.all([
-    supabase.from('brands').select('id, name').order('name'),
-    supabase.from('brand_aliases').select('brand_id, alias_name'),
-    brandId
-      ? supabase.from('tire_models').select('id, brand_id, model_name').eq('brand_id', brandId).order('model_name')
-      : Promise.resolve({ data: [], error: null }),
-  ]);
-  if (brands.error) throw new Error(catalogErrorMessage(brands.error));
-  if (aliases.error) throw new Error(catalogErrorMessage(aliases.error));
-  if (models.error) throw new Error(catalogErrorMessage(models.error));
-  return {
-    brands: brands.data ?? [],
-    aliases: (aliases.data ?? []).map((alias) => ({ brandId: alias.brand_id, alias: alias.alias_name })),
-    models: (models.data ?? []).map((model) => ({ id: model.id, brandId: model.brand_id, name: model.model_name })),
-  };
+const PAGE_SIZE = 1000;
+
+const readPages = async <T>(
+  query: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> => {
+  const rows: T[] = [];
+  for (let from = 0; from < PAGE_SIZE * 20; from += PAGE_SIZE) {
+    const { data, error } = await query(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+    const batch = data ?? [];
+    rows.push(...batch);
+    if (batch.length < PAGE_SIZE) return rows;
+  }
+  throw new Error('catalog page limit');
+};
+
+export const loadManufacturers = async () => {
+  let brands: Array<{ id: string; name: string }> = [];
+  let brandError: string | null = null;
+  try {
+    brands = await readPages((from, to) => supabase.from('brands').select('id, name').order('name').range(from, to));
+  } catch (error) {
+    brandError = error instanceof Error ? error.message : 'manufacturer load failed';
+  }
+  let aliases: Array<{ brandId: string; alias: string }> = [];
+  let aliasError: string | null = null;
+  if (!brandError) {
+    try {
+      const rows = await readPages((from, to) => supabase.from('brand_aliases').select('brand_id, alias_name').range(from, to));
+      aliases = rows.map((alias) => ({ brandId: alias.brand_id, alias: alias.alias_name }));
+    } catch (error) {
+      aliasError = error instanceof Error ? error.message : 'alias load failed';
+    }
+  }
+  return { brands, aliases, brandError, aliasError };
+};
+
+export const loadModelsForBrand = async (brandId: string) => {
+  try {
+    const rows = await readPages((from, to) => supabase
+      .from('tire_models')
+      .select('id, brand_id, model_name')
+      .eq('brand_id', brandId)
+      .order('model_name')
+      .range(from, to));
+    let modelAliases: Array<{ modelId: string; alias: string }> = [];
+    let aliasError: string | null = null;
+    try {
+      const aliasRows = await readPages((from, to) => supabase
+        .from('tire_model_aliases')
+        .select('tire_model_id, alias_name')
+        .eq('brand_id', brandId)
+        .range(from, to));
+      modelAliases = aliasRows.map((alias) => ({ modelId: alias.tire_model_id, alias: alias.alias_name }));
+    } catch (error) {
+      aliasError = error instanceof Error ? error.message : 'model alias load failed';
+    }
+    return {
+      models: rows.map((model) => ({ id: model.id, brandId: model.brand_id, name: model.model_name })),
+      modelAliases,
+      error: null as string | null,
+      aliasError,
+    };
+  } catch (error) {
+    return {
+      models: [],
+      modelAliases: [],
+      error: error instanceof Error ? error.message : 'model load failed',
+      aliasError: null as string | null,
+    };
+  }
+};
+
+const registrationResult = (data: unknown) => {
+  const row = data && typeof data === 'object' ? data as Record<string, unknown> : null;
+  const id = typeof row?.id === 'string' ? row.id : '';
+  const name = typeof row?.name === 'string' ? row.name : '';
+  const outcome = row?.outcome === 'resolved' ? 'resolved' as const : 'created' as const;
+  if (!id || !name) throw new Error('הרישום לא החזיר זהות קנונית.');
+  return { id, name, outcome };
+};
+
+export const registerManufacturer = async (businessId: string, name: string, aliases: string[]) => {
+  const { data, error } = await supabase.rpc('register_catalog_manufacturer', {
+    p_business_id: businessId,
+    p_name: name,
+    p_aliases: aliases,
+  });
+  if (error) throw new Error(error.message);
+  return registrationResult(data);
+};
+
+export const registerTireModel = async (businessId: string, brandId: string, name: string, aliases: string[]) => {
+  const { data, error } = await supabase.rpc('register_catalog_tire_model', {
+    p_business_id: businessId,
+    p_brand_id: brandId,
+    p_name: name,
+    p_aliases: aliases,
+  });
+  if (error) throw new Error(error.message);
+  return registrationResult(data);
 };
 
 export const loadActorName = async (userId: string | null): Promise<string | null> => {

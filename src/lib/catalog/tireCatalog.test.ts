@@ -11,8 +11,14 @@ import {
   missingTechnicalFields,
   performanceCanBeVerified,
   performanceCompleteness,
+  catalogLoadMessage,
+  incompatibleModelPatch,
+  manufacturerListState,
+  registeredModelPatch,
+  registrationErrorMessage,
   searchableManufacturer,
   specConflicts,
+  withRegisteredManufacturer,
   speedRank,
   stockMatches,
   technicalCompleteness,
@@ -84,6 +90,23 @@ assert.equal(advanceAfterSave(true, 1, 3).advance, true);
 assert.equal(specConflicts({ ...emptySpec(), tireModelId: 'model', modelName: 'Pilot' }, 'other-brand', 'brand').some((item) => item.code === 'cross_manufacturer'), true);
 assert.equal(specConflicts({ ...emptySpec(), modelName: 'ישן' }, null, 'brand').some((item) => item.code === 'unresolved_model'), true);
 assert.equal(searchableManufacturer([{ id: 'b', name: 'Continental' }], [{ brandId: 'b', alias: 'קונטיננטל' }], 'קונטי').length, 1);
+assert.equal(manufacturerListState('error', 0), 'error');
+assert.equal(manufacturerListState('ready', 0), 'empty');
+assert.equal(manufacturerListState('loading', 0), 'loading');
+assert.equal(manufacturerListState('ready', 2), 'ready');
+assert.equal(catalogLoadMessage('manufacturers').includes('אינה רשימה ריקה'), true);
+assert.equal(incompatibleModelPatch('next', 'current', { tireModelId: 'm', modelName: 'Pilot' }, [{ id: 'm', brandId: 'current' }])?.tireModelId, null);
+assert.equal(incompatibleModelPatch('next', 'current', { tireModelId: null, modelName: 'שם ישן' }, []), null);
+assert.equal(incompatibleModelPatch('same', 'same', { tireModelId: 'm', modelName: 'Pilot' }, [{ id: 'm', brandId: 'same' }]), null);
+const kept = withRegisteredManufacturer({ brandId: '', name: 'טיוטה', quantity: 4 }, 'new-brand');
+assert.equal(kept.brandId, 'new-brand');
+assert.equal(kept.name, 'טיוטה');
+assert.equal(kept.quantity, 4);
+const modelPatch = registeredModelPatch({ id: 'model', name: 'Pilot' });
+assert.deepEqual(Object.keys(modelPatch).sort(), ['modelName', 'tireModelId']);
+assert.equal(registrationErrorMessage(new Error('manufacturer name is ambiguous')).includes('לא אוחדו'), true);
+assert.equal(registrationErrorMessage(new Error('new alias cannot be attached to an existing identity')).includes('כינוי חדש'), true);
+assert.equal(registrationErrorMessage(new Error('Not authorized for this business')).includes('אין הרשאה'), true);
 assert.equal(stockMatches(5, 5, 'lowStock'), true);
 assert.equal(stockMatches(6, 5, 'inStock'), true);
 assert.equal(stockMatches(0, 5, 'outOfStock'), true);

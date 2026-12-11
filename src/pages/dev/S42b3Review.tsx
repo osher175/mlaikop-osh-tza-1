@@ -120,6 +120,7 @@ const S42b3Review = () => {
   const screen = screens.includes(params.get('screen') as typeof screens[number]) ? params.get('screen') as typeof screens[number] : 'general';
   const compare = params.get('compare') === '1';
   const full = params.get('full') === '1';
+  const registration = params.get('dialog') === 'model' ? 'model' : params.get('dialog') === 'manufacturer' ? 'manufacturer' : null;
   const [tab, setTab] = useState<EditorTab>(screen === 'technical' || screen === 'denied' || screen === 'incomplete' || screen === 'start' ? 'technical' : screen === 'performance' ? 'performance' : 'general');
   const spec = useMemo(() => {
     if (screen === 'nontire' || screen === 'start') return null;
@@ -157,7 +158,12 @@ const S42b3Review = () => {
             actorName={screen === 'incomplete' ? null : 'משתמש בדיקה'}
             performanceActorName={screen === 'incomplete' ? null : 'משתמש בדיקה'}
             canVerify={screen !== 'denied'}
-            canRegisterModel={false}
+            canRegisterModel={registration != null}
+            manufacturerStatus="ready"
+            modelStatus="ready"
+            initialRegistration={registration}
+            onRegisterManufacturer={async () => undefined}
+            onRegisterModel={async () => undefined}
             checkedTechnical={screen !== 'denied'}
             checkedPerformance={screen !== 'denied'}
             onCheckedTechnical={() => undefined}

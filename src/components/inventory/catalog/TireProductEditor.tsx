@@ -21,6 +21,8 @@ import {
   formatSize,
   formatVerifiedAt,
   missingPerformanceFields,
+  incompatibleModelPatch,
+  manufacturerListState,
   missingTechnicalFields,
   performanceCanBeVerified,
   performanceCompleteness,
@@ -33,6 +35,7 @@ import {
   type TriState,
   type VerificationState,
 } from '@/lib/catalog/tireCatalog';
+import { CatalogRegistrationDialog } from '@/components/inventory/catalog/CatalogRegistrationDialog';
 import { ChevronDown, ChevronLeft, ChevronRight, CloudRain, Fuel, Gauge, Info, Layers, Scan, ShieldCheck, Volume2 } from 'lucide-react';
 
 export type EditorTab = 'general' | 'technical' | 'performance';
@@ -69,11 +72,17 @@ interface TireProductEditorProps {
   onScan?: () => void;
   brands: Choice[];
   aliases?: Array<{ brandId: string; alias: string }>;
+  modelAliases?: Array<{ modelId: string; alias: string }>;
+  manufacturerStatus?: 'loading' | 'error' | 'ready';
+  modelStatus?: 'loading' | 'error' | 'ready';
   brandQuery: string;
   onBrandQuery: (value: string) => void;
   models: ModelChoice[];
   modelQuery: string;
   onModelQuery: (value: string) => void;
+  onRegisterManufacturer?: (name: string, aliases: string[]) => Promise<void>;
+  onRegisterModel?: (name: string, aliases: string[]) => Promise<void>;
+  initialRegistration?: 'manufacturer' | 'model' | null;
   spec: SpecDraft | null;
   drafting: boolean;
   onStartTire: () => void;
@@ -165,8 +174,13 @@ const SearchableSelect: React.FC<{
   placeholder: string;
   options: Array<{ id: string; label: string; search: string }>;
   emptyText: string;
+  listState?: 'loading' | 'error' | 'empty' | 'ready';
+  statusText?: string | null;
+  actionLabel?: string;
+  actionDisabled?: boolean;
+  onAction?: () => void;
   onChange: (id: string) => void;
-}> = ({ label, value, placeholder, options, emptyText, onChange }) => {
+}> = ({ label, value, placeholder, options, emptyText, listState = 'ready', statusText, actionLabel, actionDisabled, onAction, onChange }) => {
   const [open, setOpen] = React.useState(false);
   const selected = options.find((option) => option.id === value);
   return (
@@ -180,13 +194,17 @@ const SearchableSelect: React.FC<{
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-          <Command>
+          <Command filter={(item, search, keywords) => {
+            const haystack = `${item} ${(keywords ?? []).join(' ')}`.toLowerCase();
+            const needle = search.trim().toLowerCase();
+            return !needle || haystack.includes(needle) ? 1 : 0;
+          }}>
             <CommandInput placeholder="חיפוש לפי שם או כינוי" />
             <CommandList>
-              <CommandEmpty>{emptyText}</CommandEmpty>
+              <CommandEmpty>{listState === 'loading' ? 'טוען…' : listState === 'error' ? (statusText || emptyText) : emptyText}</CommandEmpty>
               <CommandGroup>
                 {options.map((option) => (
-                  <CommandItem key={option.id} value={option.search} onSelect={() => { onChange(option.id); setOpen(false); }}>
+                  <CommandItem key={option.id} value={option.id} keywords={[option.label, option.search]} onSelect={() => { onChange(option.id); setOpen(false); }}>
                     <span dir="ltr">{option.label}</span>
                   </CommandItem>
                 ))}
@@ -195,6 +213,12 @@ const SearchableSelect: React.FC<{
           </Command>
         </PopoverContent>
       </Popover>
+      {statusText ? <p className={`mt-1 text-xs ${listState === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}>{statusText}</p> : null}
+      {actionLabel ? (
+        <Button type="button" variant="ghost" className="mt-1 h-8 px-2 text-xs" disabled={actionDisabled} onClick={onAction}>
+          {actionLabel}
+        </Button>
+      ) : null}
     </div>
   );
 };
@@ -215,19 +239,49 @@ const ScaleColumn: React.FC<{ title: string; icon: React.ReactNode; selected: st
 
 export const TireProductEditor: React.FC<TireProductEditorProps> = ({
   productName, barcode, tab, onTab, general, onGeneral, categories, onAddCategory, onScan,
-  brands, aliases = [], brandQuery, onBrandQuery, models, modelQuery, onModelQuery, spec, drafting, onStartTire, onSpec,
+  brands, aliases = [], modelAliases = [], manufacturerStatus = 'ready', modelStatus = 'ready', brandQuery, onBrandQuery, models, modelQuery, onModelQuery,
+  onRegisterManufacturer, onRegisterModel, initialRegistration = null, spec, drafting, onStartTire, onSpec,
   actorName, performanceActorName, canVerify, canRegisterModel, checkedTechnical, checkedPerformance,
   onCheckedTechnical, onCheckedPerformance, onConfirmTechnical, onConfirmPerformance, loading, catalogError,
   positionLabel, onPrevious, onNext, onCancel, onSave, onSaveNext, showAging,
 }) => {
+  const [registration, setRegistration] = React.useState<'manufacturer' | 'model' | null>(initialRegistration);
+  const [registrationPending, setRegistrationPending] = React.useState(false);
+  const [registrationError, setRegistrationError] = React.useState<string | null>(null);
   const shown = spec;
   const size = shown ? formatSize(shown) : null;
   const technical = shown ? technicalCompleteness(shown) : { filled: 0, total: 6, unresolved: false };
   const performance = shown ? performanceCompleteness(shown) : { filled: 0, total: 7, unresolved: false };
   const conflicts = shown ? specConflicts(shown, models.find((model) => model.id === shown.tireModelId)?.brandId ?? null, general.brandId || null) : [];
   const blocking = conflicts.some((conflict) => conflict.code !== 'unresolved_model' && conflict.code !== 'legacy_mark');
-  const filteredModels = models.filter((model) => model.name.toLowerCase().includes(modelQuery.trim().toLowerCase()));
+  const visibleModels = models.filter((model) => !general.brandId || model.brandId === general.brandId);
   const brandName = brands.find((brand) => brand.id === general.brandId)?.name ?? '';
+  const brandList = manufacturerListState(manufacturerStatus, brands.length);
+  const modelList = !general.brandId ? 'empty' as const : manufacturerListState(modelStatus, visibleModels.length);
+  const brandStatusText = brandList === 'loading' ? 'טוען יצרנים…' : brandList === 'error' ? 'טעינת היצרנים נכשלה. זו אינה רשימה ריקה.' : brandList === 'empty' ? 'אין יצרנים רשומים.' : null;
+  const modelStatusText = !general.brandId
+    ? 'בחרו יצרן כדי לראות את הדגמים שלו.'
+    : modelList === 'loading' ? 'טוען דגמים…' : modelList === 'error' ? 'טעינת הדגמים נכשלה. זו אינה רשימה ריקה.' : modelList === 'empty' ? 'אין דגמים ליצרן שנבחר.' : null;
+  const chooseBrand = (value: string) => {
+    const brandId = value === 'none' ? '' : value;
+    const patch = incompatibleModelPatch(brandId, general.brandId, shown, models);
+    onGeneral({ brandId });
+    if (patch) onSpec(patch);
+  };
+  const submitRegistration = async (name: string, aliasList: string[]) => {
+    const register = registration === 'model' ? onRegisterModel : onRegisterManufacturer;
+    if (!register) return;
+    setRegistrationPending(true);
+    setRegistrationError(null);
+    try {
+      await register(name, aliasList);
+      setRegistration(null);
+    } catch (error) {
+      setRegistrationError(error instanceof Error ? error.message : 'הרישום נכשל. המוצר לא נשמר ולא אומת.');
+    } finally {
+      setRegistrationPending(false);
+    }
+  };
   const tireReady = shown != null || drafting;
   const technicalMissing = shown ? missingTechnicalFields(shown) : [];
   const performanceMissing = shown ? missingPerformanceFields(shown) : [];
@@ -240,8 +294,12 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
     })),
   ];
   const modelOptions = [
-    { id: 'unresolved', label: shown?.modelName && !shown.tireModelId ? shown.modelName : 'דגם לא מזוהה', search: 'unresolved לא מזוהה' },
-    ...filteredModels.map((model) => ({ id: model.id, label: model.name, search: model.name })),
+    { id: 'unresolved', label: shown?.modelName && !shown.tireModelId ? shown.modelName : 'דגם לא מזוהה', search: `${shown?.modelName ?? ''} לא מזוהה unresolved` },
+    ...visibleModels.map((model) => ({
+      id: model.id,
+      label: model.name,
+      search: [model.name, ...modelAliases.filter((alias) => alias.modelId === model.id).map((alias) => alias.alias)].join(' '),
+    })),
   ];
 
   return (
@@ -299,7 +357,7 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
                       {onAddCategory ? <Button type="button" variant="outline" className="h-9" onClick={onAddCategory}>+</Button> : null}
                     </div>
                   </div>
-                  <SearchableSelect label="יצרן" value={general.brandId || 'none'} placeholder="בחרו יצרן קנוני" options={brandOptions} emptyText="לא נמצא יצרן. טקסט חופשי לא נרשם." onChange={(value) => onGeneral({ brandId: value === 'none' ? '' : value })} />
+                  <SearchableSelect label="יצרן" value={general.brandId || 'none'} placeholder="בחרו יצרן קנוני" options={brandOptions} emptyText="לא נמצא יצרן. טקסט חופשי לא נרשם." listState={brandList} statusText={brandStatusText} actionLabel={canRegisterModel ? '+ הוספת יצרן חדש' : undefined} onAction={() => { setRegistrationError(null); setRegistration('manufacturer'); }} onChange={chooseBrand} />
                   {!tireReady ? <Button type="button" variant="outline" className="h-9" onClick={onStartTire}>התחלת מפרט צמיג למוצר הזה</Button> : null}
                   <div className="grid grid-cols-2 gap-3">
                     <div><Label>כמות *</Label><Input className="h-9 text-center" type="number" min="0" value={general.quantity} onChange={(event) => onGeneral({ quantity: Number(event.target.value) })} /></div>
@@ -343,13 +401,13 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
                   {shown.speedRating ? <p className="text-xs text-muted-foreground" dir="ltr">{shown.speedRating} · {SPEED_KMH[shown.speedRating] ?? '—'} km/h</p> : null}
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <SearchableSelect label="יצרן" value={general.brandId || 'none'} placeholder="בחרו יצרן" options={brandOptions} emptyText="לא נמצא יצרן. טקסט חופשי לא נרשם." onChange={(value) => onGeneral({ brandId: value === 'none' ? '' : value })} />
+                  <SearchableSelect label="יצרן" value={general.brandId || 'none'} placeholder="בחרו יצרן" options={brandOptions} emptyText="לא נמצא יצרן. טקסט חופשי לא נרשם." listState={brandList} statusText={brandStatusText} actionLabel={canRegisterModel ? '+ הוספת יצרן חדש' : undefined} onAction={() => { setRegistrationError(null); setRegistration('manufacturer'); }} onChange={chooseBrand} />
                   <div>
-                    <SearchableSelect label="דגם הצמיג" value={shown.tireModelId ?? 'unresolved'} placeholder="דגם לא מזוהה" options={modelOptions} emptyText="אין דגם תואם אצל היצרן שנבחר." onChange={(value) => {
+                    <SearchableSelect label="דגם הצמיג" value={shown.tireModelId ?? 'unresolved'} placeholder="דגם לא מזוהה" options={modelOptions} emptyText="אין דגם תואם אצל היצרן שנבחר." listState={modelList} statusText={modelStatusText} actionLabel={canRegisterModel ? '+ הוספת דגם חדש' : undefined} actionDisabled={!general.brandId || registrationPending} onAction={() => { setRegistrationError(null); setRegistration('model'); }} onChange={(value) => {
                       if (value === 'unresolved') onSpec({ tireModelId: null });
-                      else onSpec({ tireModelId: value, modelName: models.find((item) => item.id === value)?.name ?? shown.modelName });
+                      else onSpec({ tireModelId: value, modelName: visibleModels.find((item) => item.id === value)?.name ?? shown.modelName });
                     }} />
-                    {!canRegisterModel ? <p className="mt-1 text-xs text-muted-foreground">רישום דגם חדש שמור למנהל הפלטפורמה. שם ישן יכול להישאר לא מזוהה.</p> : null}
+                    {!canRegisterModel ? <p className="mt-1 text-xs text-muted-foreground">רישום יצרן או דגם חדש שמור למנהל העסק. שם ישן יכול להישאר לא מזוהה.</p> : null}
                   </div>
                 </div>
                 <div>
@@ -544,6 +602,15 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
           {onPrevious ? <Button type="button" size="icon" variant="outline" onClick={onPrevious} aria-label="המוצר הקודם"><ChevronRight className="h-4 w-4" /></Button> : <span className="w-9" />}
         </div>
       </footer>
+      <CatalogRegistrationDialog
+        open={registration != null}
+        kind={registration === 'model' ? 'model' : 'manufacturer'}
+        manufacturerName={brandName}
+        pending={registrationPending}
+        error={registrationError}
+        onOpenChange={(next) => { if (!next) { setRegistration(null); setRegistrationError(null); } }}
+        onSubmit={(name, aliasList) => { void submitRegistration(name, aliasList); }}
+      />
     </div>
   );
 };

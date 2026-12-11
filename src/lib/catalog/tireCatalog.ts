@@ -427,6 +427,63 @@ export const searchableManufacturer = (
   return brands.filter((brand) => brand.name.toLowerCase().includes(needle) || aliasHits.has(brand.id));
 };
 
+export type CatalogListStatus = 'loading' | 'error' | 'ready';
+
+/** A failed read stays an error even when zero rows were kept. An empty registry is a successful read of nothing. */
+export const manufacturerListState = (
+  status: CatalogListStatus,
+  count: number,
+): 'loading' | 'error' | 'empty' | 'ready' => {
+  if (status === 'error') return 'error';
+  if (status === 'loading') return 'loading';
+  return count === 0 ? 'empty' : 'ready';
+};
+
+export const incompatibleModelPatch = (
+  nextBrandId: string,
+  currentBrandId: string,
+  spec: Pick<SpecDraft, 'tireModelId' | 'modelName'> | null,
+  models: Array<{ id: string; brandId: string }>,
+): Partial<Pick<SpecDraft, 'tireModelId' | 'modelName'>> | null => {
+  if (!spec || nextBrandId === currentBrandId || !spec.tireModelId) return null;
+  const model = models.find((item) => item.id === spec.tireModelId);
+  if (model && model.brandId === nextBrandId) return null;
+  return { tireModelId: null, modelName: null };
+};
+
+export const withRegisteredManufacturer = <T extends { brandId: string }>(draft: T, brandId: string): T => ({
+  ...draft,
+  brandId,
+});
+
+export const registeredModelPatch = (model: { id: string; name: string }) => ({
+  tireModelId: model.id,
+  modelName: model.name,
+});
+
+export const registrationErrorMessage = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (/cannot be attached to an existing/i.test(message)) {
+    return 'היצרן או הדגם כבר קיימים. אי אפשר לצרף להם כינוי חדש מכאן.';
+  }
+  if (/ambiguous|already owned|already used|collides|another manufacturer|another model/i.test(message)) {
+    return 'השם או הכינוי כבר שייך לזהות אחרת. לא נוצרה רשומה כפולה ולא אוחדו רשומות.';
+  }
+  if (/invalid manufacturer|invalid tire model|invalid manufacturer alias|invalid tire model alias/i.test(message)) {
+    return 'השם אינו תקין. נדרש שם אחד, עד 80 תווים.';
+  }
+  if (/not authorized|access denied|42501|permission denied/i.test(message)) return 'אין הרשאה לרשום יצרן או דגם.';
+  if (/manufacturer does not exist/i.test(message)) return 'היצרן שנבחר אינו קיים.';
+  if (/failed to fetch|network|timeout/i.test(message)) return 'הרישום לא הושלם בגלל תקלת רשת. המוצר לא שונה.';
+  if (/could not find the function|PGRST202|schema cache/i.test(message)) return 'רישום היצרנים עדיין לא מותקן בשרת. הפעולה לא בוצעה.';
+  return 'הרישום נכשל. המוצר לא נשמר ולא אומת.';
+};
+
+export const catalogLoadMessage = (section: 'manufacturers' | 'models'): string =>
+  section === 'manufacturers'
+    ? 'טעינת היצרנים נכשלה. זו אינה רשימה ריקה.'
+    : 'טעינת הדגמים נכשלה. זו אינה רשימה ריקה.';
+
 export const modelsForManufacturer = <T extends { brandId: string }>(models: T[], brandId: string | null) =>
   brandId ? models.filter((model) => model.brandId === brandId) : [];
 

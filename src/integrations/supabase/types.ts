@@ -5095,6 +5095,14 @@ export type Database = {
         Args: { p_business_id: string; p_brand_id: string; p_name: string }
         Returns: string
       }
+      register_catalog_manufacturer: {
+        Args: { p_business_id: string; p_name: string; p_aliases?: string[] }
+        Returns: Json
+      }
+      register_catalog_tire_model: {
+        Args: { p_business_id: string; p_brand_id: string; p_name: string; p_aliases?: string[] }
+        Returns: Json
+      }
       resolve_manufacturer: { Args: { p_name: string }; Returns: string }
       can_manage_business_imports: {
         Args: { _business_id: string; _user_id?: string }

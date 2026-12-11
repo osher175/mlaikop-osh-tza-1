@@ -6,6 +6,7 @@ import { LazyBarcodeScanner } from '@/components/ui/lazy-barcode-scanner';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from '@/hooks/useBusiness';
+import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { AddProductCategoryDialog } from '@/components/inventory/AddProductCategoryDialog';
 import { SaleModal, SaleData } from '@/components/inventory/SaleModal';
 import { PurchaseModal, PurchaseData } from '@/components/inventory/PurchaseModal';
@@ -21,12 +22,15 @@ import {
   confirmPerformanceSpec,
   confirmTechnicalSpec,
   loadActorName,
-  loadCatalogChoices,
+  loadManufacturers,
+  loadModelsForBrand,
   loadTireSpec,
+  registerManufacturer,
+  registerTireModel,
   saveTireSpec,
   setProductManufacturer,
 } from '@/lib/catalog/tireCatalogApi';
-import { catalogErrorMessage, emptySpec, specConflicts, validateSpec, type SpecDraft } from '@/lib/catalog/tireCatalog';
+import { catalogErrorMessage, catalogLoadMessage, emptySpec, incompatibleModelPatch, registeredModelPatch, registrationErrorMessage, specConflicts, validateSpec, withRegisteredManufacturer, type SpecDraft } from '@/lib/catalog/tireCatalog';
 import { useCategories } from '@/hooks/useCategories';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRole } from '@/hooks/useUserRole';
@@ -69,6 +73,8 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
 }) => {
   const { toast } = useToast();
   const { business } = useBusiness();
+  const { businessContext } = useBusinessAccess();
+  const actingBusinessId = businessContext?.business_id ?? business?.id ?? null;
   const { user } = useAuth();
   const { permissions } = useUserRole();
   const { categories } = useCategories();
@@ -106,6 +112,9 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([]);
   const [aliases, setAliases] = useState<Array<{ brandId: string; alias: string }>>([]);
   const [models, setModels] = useState<Array<{ id: string; brandId: string; name: string }>>([]);
+  const [modelAliases, setModelAliases] = useState<Array<{ modelId: string; alias: string }>>([]);
+  const [manufacturerStatus, setManufacturerStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [modelStatus, setModelStatus] = useState<'loading' | 'error' | 'ready'>('ready');
   const [persistedSpec, setPersistedSpec] = useState<SpecDraft | null>(null);
   const [spec, setSpec] = useState<SpecDraft | null>(null);
   const [canVerify, setCanVerify] = useState(false);
@@ -157,21 +166,64 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
       setCatalogError(null);
       setCheckedTechnical(false);
       setCheckedPerformance(false);
-      if (!business?.id) return;
-      void loadTireSpec(business.id, product.id).then(async (loaded) => {
-        setPersistedSpec(loaded);
-        setSpec(loaded);
-        setActorName(await loadActorName(loaded?.verifiedBy ?? null));
-        setPerformanceActorName(await loadActorName(loaded?.performanceVerifiedBy ?? null));
-      }).catch((error) => setCatalogError(catalogErrorMessage(error)));
-      void canVerifyTechnical(business.id).then(setCanVerify).catch(() => setCanVerify(false));
-      void loadCatalogChoices(product.brand_id).then((choices) => {
-        setBrands(choices.brands);
-        setAliases(choices.aliases);
-        setModels(choices.models);
-      }).catch((error) => setCatalogError(catalogErrorMessage(error)));
     }
-  }, [product, business?.id]);
+  }, [product]);
+
+  React.useEffect(() => {
+    if (!product) return;
+    let cancelled = false;
+    setManufacturerStatus('loading');
+    void loadManufacturers().then((result) => {
+      if (cancelled) return;
+      if (result.brandError) {
+        setManufacturerStatus('error');
+        setCatalogError(catalogLoadMessage('manufacturers'));
+        return;
+      }
+      setBrands(result.brands);
+      setAliases(result.aliases);
+      setManufacturerStatus('ready');
+      if (result.aliasError) setCatalogError('שמות היצרנים נטענו. חיפוש לפי כינוי אינו זמין כרגע.');
+    });
+    return () => { cancelled = true; };
+  }, [product?.id]);
+
+  React.useEffect(() => {
+    if (!product || !actingBusinessId) return;
+    void loadTireSpec(actingBusinessId, product.id).then(async (loaded) => {
+      setPersistedSpec(loaded);
+      setSpec(loaded);
+      setActorName(await loadActorName(loaded?.verifiedBy ?? null));
+      setPerformanceActorName(await loadActorName(loaded?.performanceVerifiedBy ?? null));
+    }).catch((error) => setCatalogError(catalogErrorMessage(error)));
+    void canVerifyTechnical(actingBusinessId).then(setCanVerify).catch(() => setCanVerify(false));
+  }, [product, actingBusinessId]);
+
+  React.useEffect(() => {
+    const brandId = formData.brandId;
+    if (!brandId) {
+      setModels([]);
+      setModelAliases([]);
+      setModelStatus('ready');
+      return;
+    }
+    let cancelled = false;
+    setModels([]);
+    setModelAliases([]);
+    setModelStatus('loading');
+    void loadModelsForBrand(brandId).then((result) => {
+      if (cancelled) return;
+      if (result.error) {
+        setModelStatus('error');
+        setCatalogError(catalogLoadMessage('models'));
+        return;
+      }
+      setModels(result.models);
+      setModelAliases(result.modelAliases);
+      setModelStatus('ready');
+    });
+    return () => { cancelled = true; };
+  }, [formData.brandId]);
 
   const handleBarcodeScanned = (barcode: string) => {
     setFormData(prev => ({ ...prev, barcode }));
@@ -184,7 +236,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!product || !business?.id) return;
+    if (!product || !actingBusinessId) return;
 
     const oldQuantity = product.quantity || 0;
     const newQuantity = formData.quantity;
@@ -208,7 +260,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   };
 
   const saveProduct = async (saleData?: SaleData, purchaseData?: PurchaseData, correctionReasonText?: string, closeAfter = true) => {
-    if (!product || !business?.id || !user?.id) return;
+    if (!product || !actingBusinessId || !user?.id) return;
     if (saveInFlight.current) return false;
     saveInFlight.current = true;
 
@@ -238,7 +290,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
       if (brandChanged && !persistedRef.current) updateData.brand_id = formData.brandId || null;
 
       const plan = planLegacyProductSave({
-        businessId: business.id,
+        businessId: actingBusinessId,
         productId: product.id,
         oldQuantity,
         newQuantity,
@@ -366,7 +418,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
         .from('products')
         .update(metadata)
         .eq('id', product.id)
-        .eq('business_id', business.id);
+        .eq('business_id', actingBusinessId);
 
       if (productError) {
         console.error('Product update error:', productError);
@@ -407,7 +459,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
         .from('product_thresholds')
         .upsert({
           product_id: product.id,
-          business_id: business.id,
+          business_id: actingBusinessId,
           low_stock_threshold: formData.low_stock_threshold,
           updated_at: new Date().toISOString(),
         }, {
@@ -428,7 +480,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
       }
       try {
         if (brandChanged && persistedRef.current) {
-          await setProductManufacturer(business.id, product.id, formData.brandId || null, true, expectedBrand);
+          await setProductManufacturer(actingBusinessId, product.id, formData.brandId || null, true, expectedBrand);
           expectedBrandRef.current = formData.brandId || null;
           persisted.push('היצרן');
         }
@@ -450,7 +502,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           .some((conflict) => conflict.code === 'oem_text' || conflict.code === 'cross_manufacturer');
         if (blocking) throw new Error('יש סתירה במפרט. היא לא יושבה אוטומטית.');
         try {
-          const savedSpec = await saveTireSpec(business.id, product.id, persistedRef.current, draft);
+          const savedSpec = await saveTireSpec(actingBusinessId, product.id, persistedRef.current, draft);
           setPersistedSpec(savedSpec);
           setSpec(savedSpec);
           persisted.push('מפרט הצמיג');
@@ -529,18 +581,16 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                   if (Number.isNaN(parsed)) delete rest.cost;
                   else rest.cost = parsed;
                 }
-                if (Object.keys(rest).length > 0) {
-                  setFormData((current) => ({ ...current, ...rest }));
-                  if (rest.brandId !== undefined && rest.brandId !== formData.brandId && business?.id) {
-                    void loadCatalogChoices(rest.brandId || null).then((choices) => setModels(choices.models));
-                  }
-                }
+                if (Object.keys(rest).length > 0) setFormData((current) => ({ ...current, ...rest }));
               }}
               categories={categories}
               onAddCategory={business?.business_category_id ? () => setShowAddCategory(true) : undefined}
               onScan={() => setShowBarcodeScanner(true)}
               brands={brands}
               aliases={aliases}
+              modelAliases={modelAliases}
+              manufacturerStatus={manufacturerStatus}
+              modelStatus={modelStatus}
               brandQuery={brandQuery}
               onBrandQuery={setBrandQuery}
               models={models}
@@ -553,16 +603,58 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
               actorName={actorName}
               performanceActorName={performanceActorName}
               canVerify={canVerify}
-              canRegisterModel={permissions.isPlatformAdmin}
+              canRegisterModel={permissions.isPlatformAdmin || permissions.canEditProducts || businessContext?.is_owner === true || businessContext?.user_role === 'OWNER' || businessContext?.user_role === 'admin'}
+              onRegisterManufacturer={async (name, aliasList) => {
+                if (!actingBusinessId) throw new Error('לא נמצא עסק מקושר. המוצר לא נשמר.');
+                const registered = await registerManufacturer(actingBusinessId, name, aliasList).catch((error) => {
+                  throw new Error(registrationErrorMessage(error));
+                });
+                const previousBrandId = formData.brandId;
+                setFormData((current) => withRegisteredManufacturer(current, registered.id));
+                setSpec((current) => {
+                  const patch = incompatibleModelPatch(registered.id, previousBrandId, current, models);
+                  return current && patch ? { ...current, ...patch } : current;
+                });
+                setBrands((current) => current.some((brand) => brand.id === registered.id) ? current : [...current, { id: registered.id, name: registered.name }].sort((a, b) => a.name.localeCompare(b.name)));
+                const refreshed = await loadManufacturers();
+                if (!refreshed.brandError) {
+                  setBrands(refreshed.brands);
+                  setAliases(refreshed.aliases);
+                  setManufacturerStatus('ready');
+                }
+                toast({
+                  title: registered.outcome === 'created' ? 'היצרן נרשם ונבחר' : 'היצרן כבר היה קיים ונבחר',
+                  description: 'המוצר עצמו לא נשמר והמפרט לא אומת.',
+                });
+              }}
+              onRegisterModel={async (name, aliasList) => {
+                if (!actingBusinessId || !formData.brandId) throw new Error('בחרו יצרן לפני רישום דגם. המוצר לא נשמר.');
+                const brandId = formData.brandId;
+                const registered = await registerTireModel(actingBusinessId, brandId, name, aliasList).catch((error) => {
+                  throw new Error(registrationErrorMessage(error));
+                });
+                setSpec((current) => current ? { ...current, ...registeredModelPatch(registered) } : current);
+                setModels((current) => current.some((model) => model.id === registered.id) ? current : [...current, { id: registered.id, brandId, name: registered.name }]);
+                const refreshed = await loadModelsForBrand(brandId);
+                if (!refreshed.error) {
+                  setModels(refreshed.models);
+                  setModelAliases(refreshed.modelAliases);
+                  setModelStatus('ready');
+                }
+                toast({
+                  title: registered.outcome === 'created' ? 'הדגם נרשם ונבחר' : 'הדגם כבר היה קיים ונבחר',
+                  description: 'שאר שדות המוצר לא נשמרו והמפרט לא אומת.',
+                });
+              }}
               checkedTechnical={checkedTechnical}
               checkedPerformance={checkedPerformance}
               onCheckedTechnical={setCheckedTechnical}
               onCheckedPerformance={setCheckedPerformance}
               onConfirmTechnical={(state) => { void (async () => {
-                if (!product || !business?.id || !specRef.current) return;
+                if (!product || !actingBusinessId || !specRef.current) return;
                 setLoading(true);
                 try {
-                  const saved = await confirmTechnicalSpec(business.id, product.id, persistedRef.current, specRef.current, state);
+                  const saved = await confirmTechnicalSpec(actingBusinessId, product.id, persistedRef.current, specRef.current, state);
                   setPersistedSpec(saved);
                   setSpec(saved);
                   setActorName(await loadActorName(saved.verifiedBy));
@@ -577,10 +669,10 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                 } finally { setLoading(false); }
               })(); }}
               onConfirmPerformance={(state) => { void (async () => {
-                if (!product || !business?.id || !specRef.current) return;
+                if (!product || !actingBusinessId || !specRef.current) return;
                 setLoading(true);
                 try {
-                  const saved = await confirmPerformanceSpec(business.id, product.id, persistedRef.current, specRef.current, state);
+                  const saved = await confirmPerformanceSpec(actingBusinessId, product.id, persistedRef.current, specRef.current, state);
                   setPersistedSpec(saved);
                   setSpec(saved);
                   setPerformanceActorName(await loadActorName(saved.performanceVerifiedBy));
