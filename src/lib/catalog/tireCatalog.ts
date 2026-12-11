@@ -1,0 +1,458 @@
+export const SPEED_KMH: Record<string, number> = {
+  B: 50, C: 60, D: 65, E: 70, F: 80, G: 90, J: 100, K: 110, L: 120, M: 130,
+  N: 140, P: 150, Q: 160, R: 170, S: 180, T: 190, U: 200, H: 210, V: 240, W: 270, Y: 300,
+};
+
+export const SPEED_RATINGS = [
+  'B', 'C', 'D', 'E', 'F', 'G', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'H', 'V', 'W', 'Y',
+] as const;
+
+export const EU_CLASSES = ['A', 'B', 'C', 'D', 'E'] as const;
+export const NOISE_CLASSES = ['A', 'B', 'C'] as const;
+export const UTQG_TRACTION = ['AA', 'A', 'B', 'C'] as const;
+export const UTQG_TEMPERATURE = ['A', 'B', 'C'] as const;
+export const CONSTRUCTIONS = ['R', 'D', 'B'] as const;
+export const MARKS = ['xl', 'run_flat', 'foam', 'oem'] as const;
+
+export type SpeedRating = (typeof SPEED_RATINGS)[number];
+export type VerificationState = 'unverified' | 'partial' | 'verified';
+export type Applicability = 'unknown' | 'applicable' | 'not_applicable';
+export type TriState = 'yes' | 'no' | 'unknown';
+export type CatalogFilter =
+  | 'none'
+  | 'missing_technical'
+  | 'technical_unverified'
+  | 'technical_partial'
+  | 'missing_performance'
+  | 'performance_unresolved'
+  | 'performance_unverified'
+  | 'performance_partial';
+
+export interface SpecDraft {
+  tireModelId: string | null;
+  modelName: string | null;
+  widthMm: number | null;
+  aspectRatio: number | null;
+  rimInch: number | null;
+  construction: 'R' | 'D' | 'B' | null;
+  loadIndex: number | null;
+  loadIndexSecondary: number | null;
+  speedRating: string | null;
+  extraLoad: TriState;
+  runFlat: TriState;
+  acousticFoam: TriState;
+  oemHomologation: string | null;
+  extraMarks: string[];
+  manufacturerMarking: string | null;
+  internalSku: string | null;
+  manufacturerSku: string | null;
+  verificationState: VerificationState;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+  wetGrip: string | null;
+  fuel: string | null;
+  noiseDb: number | null;
+  noiseClass: string | null;
+  euApplicability: Applicability;
+  euEvidence: 'label' | null;
+  utqgTraction: string | null;
+  utqgTemperature: string | null;
+  utqgTreadwear: number | null;
+  utqgApplicability: Applicability;
+  utqgEvidence: 'sidewall' | null;
+  performanceState: VerificationState;
+  performanceVerifiedBy: string | null;
+  performanceVerifiedAt: string | null;
+  updatedAt: string | null;
+}
+
+export const emptySpec = (): SpecDraft => ({
+  tireModelId: null,
+  modelName: null,
+  widthMm: null,
+  aspectRatio: null,
+  rimInch: null,
+  construction: null,
+  loadIndex: null,
+  loadIndexSecondary: null,
+  speedRating: null,
+  extraLoad: 'unknown',
+  runFlat: 'unknown',
+  acousticFoam: 'unknown',
+  oemHomologation: null,
+  extraMarks: [],
+  manufacturerMarking: null,
+  internalSku: null,
+  manufacturerSku: null,
+  verificationState: 'unverified',
+  verifiedBy: null,
+  verifiedAt: null,
+  wetGrip: null,
+  fuel: null,
+  noiseDb: null,
+  noiseClass: null,
+  euApplicability: 'unknown',
+  euEvidence: null,
+  utqgTraction: null,
+  utqgTemperature: null,
+  utqgTreadwear: null,
+  utqgApplicability: 'unknown',
+  utqgEvidence: null,
+  performanceState: 'unverified',
+  performanceVerifiedBy: null,
+  performanceVerifiedAt: null,
+  updatedAt: null,
+});
+
+const PROTECTED_COLUMNS = [
+  'verified_at',
+  'verified_by',
+  'verification_provenance',
+  'performance_verified_at',
+  'performance_verified_by',
+  'performance_verification_provenance',
+  'created_at',
+  'product_id',
+  'business_id',
+] as const;
+
+export const triToBoolean = (value: TriState): boolean | null =>
+  value === 'yes' ? true : value === 'no' ? false : null;
+
+export const booleanToTri = (value: boolean | null | undefined): TriState =>
+  value === true ? 'yes' : value === false ? 'no' : 'unknown';
+
+export const speedRank = (rating: string): number => SPEED_RATINGS.indexOf(rating as SpeedRating);
+
+export const verificationLabel = (state: VerificationState): string =>
+  state === 'verified' ? 'אומת' : state === 'partial' ? 'אימות חלקי' : 'לא אומת';
+
+export const applicabilityLabel = (value: Applicability): string =>
+  value === 'applicable' ? 'רלוונטי' : value === 'not_applicable' ? 'לא רלוונטי' : 'לא ידוע';
+
+const same = (left: unknown, right: unknown) => left === right || (left == null && right == null);
+
+const marksEqual = (left: string[], right: string[]) =>
+  left.length === right.length && left.every((mark, index) => mark === right[index]);
+
+export const technicalIdentityChanged = (previous: SpecDraft, next: SpecDraft): boolean =>
+  previous.tireModelId !== next.tireModelId
+  || !same(previous.modelName, next.modelName)
+  || previous.widthMm !== next.widthMm
+  || previous.aspectRatio !== next.aspectRatio
+  || previous.rimInch !== next.rimInch
+  || previous.construction !== next.construction
+  || previous.loadIndex !== next.loadIndex
+  || previous.loadIndexSecondary !== next.loadIndexSecondary
+  || previous.speedRating !== next.speedRating
+  || previous.extraLoad !== next.extraLoad
+  || previous.runFlat !== next.runFlat
+  || previous.acousticFoam !== next.acousticFoam
+  || !same(previous.oemHomologation, next.oemHomologation)
+  || !marksEqual(previous.extraMarks, next.extraMarks)
+  || !same(previous.manufacturerMarking, next.manufacturerMarking);
+
+export const skuChanged = (previous: SpecDraft, next: SpecDraft): boolean =>
+  !same(previous.internalSku, next.internalSku) || !same(previous.manufacturerSku, next.manufacturerSku);
+
+export const performanceChanged = (previous: SpecDraft, next: SpecDraft): boolean =>
+  previous.wetGrip !== next.wetGrip
+  || previous.fuel !== next.fuel
+  || previous.noiseDb !== next.noiseDb
+  || previous.noiseClass !== next.noiseClass
+  || previous.euApplicability !== next.euApplicability
+  || previous.euEvidence !== next.euEvidence
+  || previous.utqgTraction !== next.utqgTraction
+  || previous.utqgTemperature !== next.utqgTemperature
+  || previous.utqgTreadwear !== next.utqgTreadwear
+  || previous.utqgApplicability !== next.utqgApplicability
+  || previous.utqgEvidence !== next.utqgEvidence;
+
+const blank = (value: string | null | undefined) => value == null || value.trim() === '';
+
+export const syncMarks = (draft: SpecDraft): SpecDraft => {
+  const marks = new Set(draft.extraMarks.filter((mark) => (MARKS as readonly string[]).includes(mark)));
+  const apply = (flag: TriState, mark: string) => {
+    if (flag === 'yes') marks.add(mark);
+    if (flag === 'no') marks.delete(mark);
+  };
+  apply(draft.extraLoad, 'xl');
+  apply(draft.runFlat, 'run_flat');
+  apply(draft.acousticFoam, 'foam');
+  return { ...draft, extraMarks: MARKS.filter((mark) => marks.has(mark)) };
+};
+
+export interface SpecConflict {
+  code: 'legacy_mark' | 'oem_text' | 'unresolved_model' | 'cross_manufacturer';
+  message: string;
+}
+
+export const specConflicts = (
+  draft: SpecDraft,
+  modelBrandId: string | null,
+  productBrandId: string | null,
+): SpecConflict[] => {
+  const conflicts: SpecConflict[] = [];
+  const flag = (value: TriState, mark: string, label: string) => {
+    const present = draft.extraMarks.includes(mark);
+    if (value === 'unknown' && present) {
+      conflicts.push({
+        code: 'legacy_mark',
+        message: `הסימון ${label} קיים במפרט הישן ולא סווג. בחרו כן או לא, או השאירו את הסימון בלי לשנות אותו.`,
+      });
+    }
+  };
+  flag(draft.extraLoad, 'xl', 'XL');
+  flag(draft.runFlat, 'run_flat', 'Run Flat');
+  flag(draft.acousticFoam, 'foam', 'קצף אקוסטי');
+  if (!blank(draft.oemHomologation) && !blank(draft.manufacturerMarking) && draft.oemHomologation !== draft.manufacturerMarking) {
+    conflicts.push({
+      code: 'oem_text',
+      message: 'סימון היצרן אינו זהה לקוד ה-OEM. היישור צריך להיות ידני.',
+    });
+  }
+  if (draft.tireModelId == null && !blank(draft.modelName)) {
+    conflicts.push({
+      code: 'unresolved_model',
+      message: 'שם הדגם הישן אינו מקושר לדגם קנוני. הוא נשאר לא מזוהה.',
+    });
+  }
+  if (draft.tireModelId != null && (productBrandId == null || modelBrandId !== productBrandId)) {
+    conflicts.push({
+      code: 'cross_manufacturer',
+      message: 'הדגם שנבחר שייך ליצרן אחר.',
+    });
+  }
+  return conflicts;
+};
+
+export const validateSpec = (draft: SpecDraft): string | null => {
+  const range = (value: number | null, min: number, max: number, label: string) => {
+    if (value == null) return null;
+    if (!Number.isInteger(value) || value < min || value > max) return `${label} חייב להיות בין ${min} ל-${max}`;
+    return null;
+  };
+  return range(draft.widthMm, 1, 999, 'רוחב')
+    ?? range(draft.aspectRatio, 1, 100, 'חתך')
+    ?? (draft.rimInch != null && !(draft.rimInch > 0 && draft.rimInch < 100) ? 'קוטר החישוק חייב להיות גדול מ-0 וקטן מ-100' : null)
+    ?? range(draft.loadIndex, 1, 279, 'קוד עומס')
+    ?? (draft.loadIndexSecondary != null && draft.loadIndex == null ? 'קוד עומס משני דורש קוד עומס ראשי' : null)
+    ?? range(draft.loadIndexSecondary, 0, 279, 'קוד עומס משני')
+    ?? (draft.speedRating != null && !SPEED_RATINGS.includes(draft.speedRating as SpeedRating)
+      ? 'קוד המהירות אינו אחד מהערכים שהמסד מקבל'
+      : null)
+    ?? (draft.noiseDb != null && (draft.noiseDb < 50 || draft.noiseDb > 99) ? 'רעש חיצוני חייב להיות בין 50 ל-99' : null)
+    ?? (draft.utqgTreadwear != null && (draft.utqgTreadwear < 1 || draft.utqgTreadwear > 1000) ? 'Treadwear חייב להיות בין 1 ל-1000' : null)
+    ?? (draft.euApplicability !== 'applicable' && (draft.wetGrip || draft.fuel || draft.noiseDb || draft.noiseClass || draft.euEvidence)
+      ? 'דירוג אירופאי נשמר רק כשהתווית רלוונטית'
+      : null)
+    ?? (draft.utqgApplicability !== 'applicable' && (draft.utqgTraction || draft.utqgTemperature || draft.utqgTreadwear || draft.utqgEvidence)
+      ? 'דירוג אמריקאי נשמר רק כשהוא רלוונטי'
+      : null);
+};
+
+const count = (values: Array<string | number | null>) => values.filter((value) => value != null && value !== '').length;
+
+export const technicalCompleteness = (draft: SpecDraft) => {
+  const filled = count([
+    draft.widthMm, draft.aspectRatio, draft.rimInch, draft.construction, draft.loadIndex, draft.speedRating,
+  ]);
+  return { filled, total: 6, unresolved: filled < 6 };
+};
+
+const groupScore = (
+  applicability: Applicability,
+  values: Array<string | number | null>,
+) => {
+  if (applicability === 'not_applicable') return { filled: values.length, total: values.length, unresolved: false };
+  if (applicability === 'unknown') return { filled: 0, total: values.length, unresolved: true };
+  const filled = count(values);
+  return { filled, total: values.length, unresolved: filled < values.length };
+};
+
+export const performanceCompleteness = (draft: SpecDraft) => {
+  const eu = groupScore(draft.euApplicability, [draft.wetGrip, draft.fuel, draft.noiseDb, draft.noiseClass]);
+  const utqg = groupScore(draft.utqgApplicability, [draft.utqgTraction, draft.utqgTemperature, draft.utqgTreadwear]);
+  return {
+    filled: eu.filled + utqg.filled,
+    total: eu.total + utqg.total,
+    unresolved: eu.unresolved || utqg.unresolved,
+  };
+};
+
+export const missingTechnicalFields = (draft: SpecDraft): string[] => {
+  const missing: string[] = [];
+  if (draft.widthMm == null) missing.push('רוחב');
+  if (draft.aspectRatio == null) missing.push('חתך');
+  if (draft.rimInch == null) missing.push('קוטר');
+  if (draft.construction == null) missing.push('מבנה');
+  if (draft.loadIndex == null) missing.push('קוד עומס');
+  if (draft.speedRating == null) missing.push('קוד מהירות');
+  return missing;
+};
+
+export const missingPerformanceFields = (draft: SpecDraft): string[] => {
+  const missing: string[] = [];
+  if (draft.euApplicability === 'unknown') missing.push('רלוונטיות תווית EU');
+  if (draft.euApplicability === 'applicable') {
+    if (!draft.wetGrip) missing.push('אחיזה בכביש רטוב');
+    if (!draft.fuel) missing.push('יעילות דלק');
+    if (draft.noiseDb == null) missing.push('רעש בדציבלים');
+    if (!draft.noiseClass) missing.push('קוד רעש');
+  }
+  if (draft.utqgApplicability === 'unknown') missing.push('רלוונטיות UTQG');
+  if (draft.utqgApplicability === 'applicable') {
+    if (!draft.utqgTraction) missing.push('UTQG Traction');
+    if (!draft.utqgTemperature) missing.push('UTQG Temperature');
+    if (draft.utqgTreadwear == null) missing.push('UTQG Treadwear');
+  }
+  return missing;
+};
+
+export const formatVerifiedAt = (value: string | null): string => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('he-IL', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(date);
+};
+
+export const performanceCanBeVerified = (draft: SpecDraft): boolean => {
+  const eu = draft.euApplicability === 'not_applicable'
+    || (draft.euApplicability === 'applicable' && draft.wetGrip && draft.fuel && draft.noiseDb && draft.noiseClass && draft.euEvidence === 'label');
+  const utqg = draft.utqgApplicability === 'not_applicable'
+    || (draft.utqgApplicability === 'applicable' && draft.utqgTraction && draft.utqgTemperature && draft.utqgTreadwear && draft.utqgEvidence === 'sidewall');
+  return Boolean(eu && utqg);
+};
+
+export const technicalCanBePartial = (draft: SpecDraft): boolean =>
+  technicalCompleteness(draft).filled > 0;
+
+export const matchesCatalogFilter = (draft: SpecDraft | null, filter: CatalogFilter): boolean => {
+  if (filter === 'none') return true;
+  if (!draft) return false;
+  const technical = technicalCompleteness(draft);
+  const performance = performanceCompleteness(draft);
+  if (filter === 'missing_technical') return technical.filled < technical.total;
+  if (filter === 'technical_unverified') return draft.verificationState === 'unverified';
+  if (filter === 'technical_partial') return draft.verificationState === 'partial';
+  if (filter === 'missing_performance') return performance.unresolved || performance.filled < performance.total;
+  if (filter === 'performance_unresolved') return draft.euApplicability === 'unknown' || draft.utqgApplicability === 'unknown';
+  if (filter === 'performance_unverified') return draft.performanceState === 'unverified';
+  return draft.performanceState === 'partial';
+};
+
+export const advanceAfterSave = (saved: boolean, index: number, total: number) => {
+  if (!saved) return { advance: false, reason: 'save_failed' as const };
+  if (index + 1 >= total) return { advance: false, reason: 'last' as const };
+  return { advance: true, reason: 'next' as const, nextIndex: index + 1 };
+};
+
+export const isStale = (loadedUpdatedAt: string | null, currentUpdatedAt: string | null) =>
+  loadedUpdatedAt !== currentUpdatedAt;
+
+/** A failed save keeps its token. Only the caller's own write may replace it, and only while that write is still current. */
+export const concurrencyTokenAfterFailure = (
+  current: string | null,
+  reloaded: string | null,
+  ownWrite: string | null,
+): string | null => (ownWrite != null && reloaded === ownWrite ? ownWrite : current);
+
+export interface SpecWrite {
+  columns: Record<string, string | number | boolean | string[] | null>;
+  changed: boolean;
+}
+
+export const buildSpecWrite = (previous: SpecDraft, next: SpecDraft): SpecWrite => {
+  const synced = syncMarks(next);
+  const columns: SpecWrite['columns'] = {};
+  const assign = (column: string, value: string | number | boolean | string[] | null, before: unknown) => {
+    if (PROTECTED_COLUMNS.includes(column as (typeof PROTECTED_COLUMNS)[number])) return;
+    if (before === value || (before == null && value == null)) return;
+    if (Array.isArray(before) && Array.isArray(value) && marksEqual(before, value)) return;
+    columns[column] = value;
+  };
+  assign('tire_model_id', synced.tireModelId, previous.tireModelId);
+  assign('model_name', synced.modelName, previous.modelName);
+  assign('width_mm', synced.widthMm, previous.widthMm);
+  assign('aspect_ratio', synced.aspectRatio, previous.aspectRatio);
+  assign('rim_inch', synced.rimInch, previous.rimInch);
+  assign('construction', synced.construction, previous.construction);
+  assign('load_index', synced.loadIndex, previous.loadIndex);
+  assign('load_index_secondary', synced.loadIndexSecondary, previous.loadIndexSecondary);
+  assign('speed_rating', synced.speedRating, previous.speedRating);
+  assign('extra_load', triToBoolean(synced.extraLoad), triToBoolean(previous.extraLoad));
+  assign('run_flat', triToBoolean(synced.runFlat), triToBoolean(previous.runFlat));
+  assign('acoustic_foam', triToBoolean(synced.acousticFoam), triToBoolean(previous.acousticFoam));
+  assign('oem_homologation', synced.oemHomologation, previous.oemHomologation);
+  assign('extra_marks', synced.extraMarks, previous.extraMarks);
+  assign('manufacturer_marking', synced.manufacturerMarking, previous.manufacturerMarking);
+  assign('internal_sku', synced.internalSku, previous.internalSku);
+  assign('manufacturer_sku', synced.manufacturerSku, previous.manufacturerSku);
+  assign('wet_grip_class', synced.euApplicability === 'applicable' ? synced.wetGrip : null, previous.wetGrip);
+  assign('fuel_efficiency_class', synced.euApplicability === 'applicable' ? synced.fuel : null, previous.fuel);
+  assign('external_noise_db', synced.euApplicability === 'applicable' ? synced.noiseDb : null, previous.noiseDb);
+  assign('external_noise_class', synced.euApplicability === 'applicable' ? synced.noiseClass : null, previous.noiseClass);
+  assign('eu_label_applicability', synced.euApplicability, previous.euApplicability);
+  assign('eu_label_evidence', synced.euApplicability === 'applicable' ? synced.euEvidence : null, previous.euEvidence);
+  assign('utqg_traction', synced.utqgApplicability === 'applicable' ? synced.utqgTraction : null, previous.utqgTraction);
+  assign('utqg_temperature', synced.utqgApplicability === 'applicable' ? synced.utqgTemperature : null, previous.utqgTemperature);
+  assign('utqg_treadwear', synced.utqgApplicability === 'applicable' ? synced.utqgTreadwear : null, previous.utqgTreadwear);
+  assign('utqg_applicability', synced.utqgApplicability, previous.utqgApplicability);
+  assign('utqg_sidewall_evidence', synced.utqgApplicability === 'applicable' ? synced.utqgEvidence : null, previous.utqgEvidence);
+  const technical = technicalIdentityChanged(previous, synced);
+  const performance = performanceChanged(previous, synced);
+  if (technical && previous.verificationState !== 'unverified') columns.verification_state = 'unverified';
+  if (performance && previous.performanceState !== 'unverified') columns.performance_verification_state = 'unverified';
+  for (const column of PROTECTED_COLUMNS) delete columns[column];
+  return { columns, changed: Object.keys(columns).length > 0 };
+};
+
+export const formatSize = (draft: Pick<SpecDraft, 'widthMm' | 'aspectRatio' | 'rimInch' | 'construction' | 'loadIndex' | 'speedRating'>) => {
+  if (draft.widthMm == null || draft.aspectRatio == null || draft.rimInch == null) return null;
+  const construction = draft.construction ?? '';
+  const loadSpeed = draft.loadIndex != null && draft.speedRating ? `${draft.loadIndex}${draft.speedRating}` : '';
+  return `${draft.widthMm}/${draft.aspectRatio}${construction}${draft.rimInch}${loadSpeed ? ` ${loadSpeed}` : ''}`;
+};
+
+export const searchableManufacturer = (
+  brands: Array<{ id: string; name: string }>,
+  aliases: Array<{ brandId: string; alias: string }>,
+  query: string,
+) => {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return brands;
+  const aliasHits = new Set(aliases.filter((alias) => alias.alias.toLowerCase().includes(needle)).map((alias) => alias.brandId));
+  return brands.filter((brand) => brand.name.toLowerCase().includes(needle) || aliasHits.has(brand.id));
+};
+
+export const modelsForManufacturer = <T extends { brandId: string }>(models: T[], brandId: string | null) =>
+  brandId ? models.filter((model) => model.brandId === brandId) : [];
+
+export const stockMatches = (
+  quantity: number,
+  threshold: number,
+  filter: 'all' | 'inStock' | 'lowStock' | 'outOfStock',
+) => {
+  if (filter === 'all') return true;
+  if (filter === 'outOfStock') return quantity === 0;
+  if (filter === 'lowStock') return quantity > 0 && quantity <= threshold;
+  return quantity > threshold;
+};
+
+export const catalogErrorMessage = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (/not authorized|access denied|42501|permission denied/i.test(message)) return 'אין הרשאה לפעולה הזו.';
+  if (/changed before confirmation|changed before correction|40001/i.test(message)) return 'המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.';
+  if (/could not find the function|PGRST202|schema cache/i.test(message)) return 'בדיקת המקביליות עדיין לא מותקנת בשרת. הפעולה לא בוצעה.';
+  if (/model name does not match/i.test(message)) return 'שם הדגם אינו תואם לדגם הקנוני.';
+  if (/different manufacturer/i.test(message)) return 'הדגם שייך ליצרן אחר.';
+  if (/structured variant|contradict/i.test(message)) return 'השדות המובנים סותרים את הסימונים הקיימים. לא בוצע יישור אוטומטי.';
+  if (/technical change/i.test(message)) return 'שינוי במפרט מאומת דורש אישור מפורש או ביטול אימות.';
+  if (/performance change/i.test(message)) return 'שינוי בדירוג מאומת דורש אישור מפורש או ביטול אימות.';
+  if (/platform administrator|shared catalog/i.test(message)) return 'רישום דגם או כינוי חדש שמור למנהל הפלטפורמה.';
+  if (/unknown performance value cannot be verified/i.test(message)) return 'אי אפשר לאמת דירוג כשחלק מהקבוצות עדיין לא ידועות.';
+  if (/empty specification cannot be verified/i.test(message)) return 'אי אפשר לאמת מפרט ריק.';
+  return 'השמירה נדחתה והנתונים שנשמרו קודם לא הוצגו כהצלחה מלאה.';
+};

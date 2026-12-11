@@ -4299,6 +4299,159 @@ export type Database = {
           },
         ]
       }
+      brand_aliases: {
+        Row: { id: string; brand_id: string; alias_name: string; normalized_alias: string; created_at: string }
+        Insert: { id?: string; brand_id: string; alias_name: string; created_at?: string }
+        Update: { alias_name?: string }
+        Relationships: []
+      }
+      tire_models: {
+        Row: { id: string; brand_id: string; model_name: string; normalized_name: string; created_at: string; updated_at: string }
+        Insert: { id?: string; brand_id: string; model_name: string; created_at?: string; updated_at?: string }
+        Update: { model_name?: string }
+        Relationships: []
+      }
+      tire_model_aliases: {
+        Row: { id: string; tire_model_id: string; brand_id: string; alias_name: string; normalized_alias: string; created_at: string }
+        Insert: { id?: string; tire_model_id: string; brand_id: string; alias_name: string; created_at?: string }
+        Update: { alias_name?: string }
+        Relationships: []
+      }
+      product_tire_specs: {
+        Row: {
+          product_id: string
+          business_id: string
+          model_name: string | null
+          width_mm: number | null
+          aspect_ratio: number | null
+          rim_inch: number | null
+          load_index: number | null
+          speed_rating: string | null
+          extra_marks: string[] | null
+          manufacturer_marking: string | null
+          internal_sku: string | null
+          manufacturer_sku: string | null
+          created_at: string
+          load_index_secondary: number | null
+          updated_at: string
+          verified_at: string | null
+          verified_by: string | null
+          tire_model_id: string | null
+          construction: string | null
+          extra_load: boolean | null
+          run_flat: boolean | null
+          acoustic_foam: boolean | null
+          oem_homologation: string | null
+          wet_grip_class: string | null
+          fuel_efficiency_class: string | null
+          external_noise_db: number | null
+          external_noise_class: string | null
+          utqg_traction: string | null
+          utqg_temperature: string | null
+          utqg_treadwear: number | null
+          eu_label_applicability: string
+          utqg_applicability: string
+          eu_label_evidence: string | null
+          utqg_sidewall_evidence: string | null
+          performance_verification_state: string
+          performance_verification_provenance: string | null
+          performance_verified_by: string | null
+          performance_verified_at: string | null
+          verification_state: string
+          verification_provenance: string | null
+        }
+        Insert: {
+          product_id: string
+          business_id: string
+          model_name?: string | null
+          width_mm?: number | null
+          aspect_ratio?: number | null
+          rim_inch?: number | null
+          load_index?: number | null
+          speed_rating?: string | null
+          extra_marks?: string[] | null
+          manufacturer_marking?: string | null
+          internal_sku?: string | null
+          manufacturer_sku?: string | null
+          load_index_secondary?: number | null
+          tire_model_id?: string | null
+          construction?: string | null
+          extra_load?: boolean | null
+          run_flat?: boolean | null
+          acoustic_foam?: boolean | null
+          oem_homologation?: string | null
+          wet_grip_class?: string | null
+          fuel_efficiency_class?: string | null
+          external_noise_db?: number | null
+          external_noise_class?: string | null
+          utqg_traction?: string | null
+          utqg_temperature?: string | null
+          utqg_treadwear?: number | null
+          eu_label_applicability?: string
+          utqg_applicability?: string
+          eu_label_evidence?: string | null
+          utqg_sidewall_evidence?: string | null
+          performance_verification_state?: string
+          verification_state?: string
+        }
+        Update: {
+          model_name?: string | null
+          width_mm?: number | null
+          aspect_ratio?: number | null
+          rim_inch?: number | null
+          load_index?: number | null
+          speed_rating?: string | null
+          extra_marks?: string[] | null
+          manufacturer_marking?: string | null
+          internal_sku?: string | null
+          manufacturer_sku?: string | null
+          load_index_secondary?: number | null
+          tire_model_id?: string | null
+          construction?: string | null
+          extra_load?: boolean | null
+          run_flat?: boolean | null
+          acoustic_foam?: boolean | null
+          oem_homologation?: string | null
+          wet_grip_class?: string | null
+          fuel_efficiency_class?: string | null
+          external_noise_db?: number | null
+          external_noise_class?: string | null
+          utqg_traction?: string | null
+          utqg_temperature?: string | null
+          utqg_treadwear?: number | null
+          eu_label_applicability?: string
+          utqg_applicability?: string
+          eu_label_evidence?: string | null
+          utqg_sidewall_evidence?: string | null
+          performance_verification_state?: string
+          verification_state?: string
+        }
+        Relationships: []
+      }
+      product_tire_spec_events: {
+        Row: {
+          id: string
+          product_id: string
+          business_id: string
+          action: string
+          actor_id: string | null
+          previous_brand_id: string | null
+          new_brand_id: string | null
+          created_at: string
+        }
+        Insert: {
+          id?: string
+          product_id: string
+          business_id: string
+          action: string
+          actor_id?: string | null
+          previous_brand_id?: string | null
+          new_brand_id?: string | null
+          created_at?: string
+        }
+        Update: { action?: string }
+        Relationships: []
+      }
     }
     Views: {
       audit_logs_safe: {
@@ -4823,6 +4976,10 @@ export type Database = {
         }
         Relationships: []
       }
+      catalog_products_missing_performance: {
+        Row: { business_id: string; product_id: string }
+        Relationships: []
+      }
     }
     Functions: {
       archive_product: {
@@ -4847,6 +5004,98 @@ export type Database = {
         Returns: boolean
       }
       can_business_write: { Args: { p_business_id: string }; Returns: boolean }
+      can_verify_product_tire_spec: { Args: { p_business_id: string }; Returns: boolean }
+      catalog_set_product_manufacturer: {
+        Args: { p_business_id: string; p_product_id: string; p_brand_id: string | null }
+        Returns: undefined
+      }
+      catalog_set_product_manufacturer_at: {
+        Args: { p_business_id: string; p_product_id: string; p_brand_id: string | null; p_expected_brand_id: string | null }
+        Returns: undefined
+      }
+      confirm_product_tire_performance: {
+        Args: {
+          p_business_id: string
+          p_product_id: string
+          p_wet_grip_class: string | null
+          p_fuel_efficiency_class: string | null
+          p_external_noise_db: number | null
+          p_external_noise_class: string | null
+          p_eu_label_applicability: string
+          p_eu_label_evidence: string | null
+          p_utqg_traction: string | null
+          p_utqg_temperature: string | null
+          p_utqg_treadwear: number | null
+          p_utqg_applicability: string
+          p_utqg_sidewall_evidence: string | null
+          p_performance_verification_state: string
+        }
+        Returns: undefined
+      }
+      confirm_product_tire_performance_at: {
+        Args: {
+          p_business_id: string
+          p_product_id: string
+          p_wet_grip_class: string | null
+          p_fuel_efficiency_class: string | null
+          p_external_noise_db: number | null
+          p_external_noise_class: string | null
+          p_eu_label_applicability: string
+          p_eu_label_evidence: string | null
+          p_utqg_traction: string | null
+          p_utqg_temperature: string | null
+          p_utqg_treadwear: number | null
+          p_utqg_applicability: string
+          p_utqg_sidewall_evidence: string | null
+          p_performance_verification_state: string
+          p_expected_updated_at: string
+        }
+        Returns: undefined
+      }
+      confirm_product_tire_specification: {
+        Args: {
+          p_business_id: string
+          p_product_id: string
+          p_tire_model_id: string | null
+          p_width_mm: number | null
+          p_aspect_ratio: number | null
+          p_rim_inch: number | null
+          p_construction: string | null
+          p_load_index: number | null
+          p_speed_rating: string | null
+          p_extra_load: boolean | null
+          p_run_flat: boolean | null
+          p_acoustic_foam: boolean | null
+          p_oem_homologation: string | null
+          p_verification_state: string
+        }
+        Returns: undefined
+      }
+      confirm_product_tire_specification_at: {
+        Args: {
+          p_business_id: string
+          p_product_id: string
+          p_tire_model_id: string | null
+          p_width_mm: number | null
+          p_aspect_ratio: number | null
+          p_rim_inch: number | null
+          p_construction: string | null
+          p_load_index: number | null
+          p_speed_rating: string | null
+          p_extra_load: boolean | null
+          p_run_flat: boolean | null
+          p_acoustic_foam: boolean | null
+          p_oem_homologation: string | null
+          p_verification_state: string
+          p_expected_updated_at: string
+        }
+        Returns: undefined
+      }
+      register_tire_model: {
+        Args: { p_business_id: string; p_brand_id: string; p_name: string }
+        Returns: string
+      }
+      resolve_manufacturer: { Args: { p_name: string }; Returns: string }
       can_manage_business_imports: {
         Args: { _business_id: string; _user_id?: string }
         Returns: boolean

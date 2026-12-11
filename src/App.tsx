@@ -60,6 +60,8 @@ const RouteFallback = () => (
   </div>
 );
 
+const S42b3Review = import.meta.env.DEV ? lazy(() => import("./pages/dev/S42b3Review")) : null;
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -81,6 +83,9 @@ function App() {
               {import.meta.env.DEV && (
                 <Route path="/landing-preview" element={<LandingPreview />} />
               )}
+              {S42b3Review ? (
+                <Route path="/dev/s42b3" element={<Suspense fallback={null}><S42b3Review /></Suspense>} />
+              ) : null}
               <Route path="/unauthorized" element={<Unauthorized />} />
               <Route path="/forgot-password" element={<ForgotPassword />} />
               <Route path="/reset-password" element={<ResetPassword />} />

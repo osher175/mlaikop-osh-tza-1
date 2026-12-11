@@ -11,6 +11,8 @@ import { useToast } from '@/hooks/use-toast';
 import {
   useInventoryProductsPage, useInventoryStockCounts, fetchAllMatchingProducts, type InventoryProduct, type StockFilter,
 } from '@/hooks/useInventoryProductsPage';
+import { useCatalogCompletion } from '@/hooks/useCatalogCompletion';
+import type { CatalogFilter } from '@/lib/catalog/tireCatalog';
 import { addDraftLine } from '@/lib/v2/saleDraft';
 import { exportInventoryToCSV } from '@/utils/exportInventoryCSV';
 import { archiveMigrationPending, messageOf } from '@/lib/v2/archivedProduct';
@@ -36,6 +38,9 @@ const statusOf = (product: InventoryProduct) => {
 
 const isStock = (value: string | null): value is StockFilter =>
   value === 'all' || value === 'inStock' || value === 'lowStock' || value === 'outOfStock';
+const isSpec = (value: string | null): value is CatalogFilter =>
+  value === 'missing_technical' || value === 'technical_unverified' || value === 'technical_partial'
+  || value === 'missing_performance' || value === 'performance_unresolved' || value === 'performance_unverified' || value === 'performance_partial';
 
 const storedImage = (product: InventoryProduct) => {
   const value = product.image?.trim();
@@ -71,6 +76,7 @@ export const InventoryV2: React.FC = () => {
   const search = params.get('q') ?? '';
   const catalog = params.get('catalog') === 'archive' ? 'archive' : 'active';
   const stockFilter: StockFilter = isStock(params.get('stock')) ? params.get('stock') as StockFilter : 'all';
+  const specFilter: CatalogFilter = isSpec(params.get('spec')) ? params.get('spec') as CatalogFilter : 'none';
   const availableOnly = params.get('available') === '1';
   const page = Math.max(1, Number(params.get('page')) || 1);
   const debounced = useDebounce(search, 300);
@@ -118,10 +124,12 @@ export const InventoryV2: React.FC = () => {
     staleTime: 5 * 60 * 1000,
   });
 
-  const products = hideOutOfStock ? (available.data?.items ?? []) : listed.products;
-  const total = hideOutOfStock ? (available.data?.total ?? 0) : listed.total;
-  const isLoading = hideOutOfStock ? available.isLoading : listed.isLoading;
-  const isFetching = hideOutOfStock ? available.isFetching : listed.isFetching;
+  const completion = useCatalogCompletion(businessId, debounced, stockFilter, specFilter, page, PAGE_SIZE);
+  const specActive = specFilter !== 'none';
+  const products = specActive ? completion.products : hideOutOfStock ? (available.data?.items ?? []) : listed.products;
+  const total = specActive ? completion.total : hideOutOfStock ? (available.data?.total ?? 0) : listed.total;
+  const isLoading = specActive ? completion.isLoading : hideOutOfStock ? available.isLoading : listed.isLoading;
+  const isFetching = specActive ? completion.isFetching : hideOutOfStock ? available.isFetching : listed.isFetching;
   const error = hideOutOfStock ? available.error : listed.error;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const statusCounts = counts.inStock + counts.lowStock + counts.outOfStock;
@@ -241,6 +249,19 @@ export const InventoryV2: React.FC = () => {
             />
             הצג רק מוצרים זמינים
           </label>
+          <label className="text-sm font-semibold text-v2-navy">
+            השלמת מפרט צמיג
+            <select className="mr-2 h-11 rounded-v2-control border border-v2-border bg-v2-surface px-3" value={specFilter} onChange={(event) => update({ spec: event.target.value === 'none' ? null : event.target.value, page: null })}>
+              <option value="none">כל המוצרים</option>
+              <option value="missing_technical">מפרט טכני חסר</option>
+              <option value="technical_unverified">מפרט טכני לא מאומת</option>
+              <option value="technical_partial">מפרט טכני מאומת חלקית</option>
+              <option value="missing_performance">דירוג ביצועים חסר</option>
+              <option value="performance_unresolved">רלוונטיות ביצועים לא ידועה</option>
+              <option value="performance_unverified">ביצועים לא מאומתים</option>
+              <option value="performance_partial">ביצועים מאומתים חלקית</option>
+            </select>
+          </label>
         </div>}
       </div>
 
@@ -307,7 +328,25 @@ export const InventoryV2: React.FC = () => {
       </div>}
 
       {canEdit && (
-        <EditProductDialog product={editing} open={!!editing} showAgingSection onOpenChange={(open) => { if (!open) setEditing(null); }} onProductUpdated={() => { void listed.refetch(); void available.refetch(); }} />
+        <EditProductDialog
+          product={editing}
+          open={!!editing}
+          showAgingSection
+          position={{ index: Math.max(0, products.findIndex((item) => item.id === editing?.id)), total }}
+          onAdvance={() => {
+            const index = products.findIndex((item) => item.id === editing?.id);
+            const next = index >= 0 ? products[index + 1] : undefined;
+            if (next) setEditing(next);
+            else if (page * PAGE_SIZE < total) update({ page: String(page + 1) });
+          }}
+          onRetreat={() => {
+            const index = products.findIndex((item) => item.id === editing?.id);
+            const previous = index > 0 ? products[index - 1] : undefined;
+            if (previous) setEditing(previous);
+          }}
+          onOpenChange={(open) => { if (!open) setEditing(null); }}
+          onProductUpdated={() => { void listed.refetch(); void available.refetch(); void completion.refetch(); }}
+        />
       )}
       <ProductImageViewer product={viewingImage} open={!!viewingImage} onOpenChange={(open) => { if (!open) setViewingImage(null); }} />
     </div>

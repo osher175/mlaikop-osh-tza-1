@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useV2UiEnabled } from '@/lib/v2/uiFlag';
 import { InventoryV2 } from '@/components/v2/inventory/InventoryV2';
 import { MainLayout } from '@/components/layout/MainLayout';
@@ -16,6 +16,8 @@ import { MobileSearchBar } from '@/components/inventory/MobileSearchBar';
 import { InventoryTable } from '@/components/inventory/InventoryTable';
 import { UndoActionBanner } from '@/components/inventory/UndoActionBanner';
 import { useInventoryProductsPage, useInventoryStockCounts, type StockFilter } from '@/hooks/useInventoryProductsPage';
+import { useCatalogCompletion } from '@/hooks/useCatalogCompletion';
+import type { CatalogFilter } from '@/lib/catalog/tireCatalog';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '@/hooks/use-debounce';
@@ -37,6 +39,8 @@ const LegacyInventory: React.FC = () => {
   const [activeStockFilter, setActiveStockFilter] = useState<StockFilter>('all');
   const [page, setPage] = useState(1);
   const [catalog, setCatalog] = useState<'active' | 'archive'>('active');
+  const [specFilter, setSpecFilter] = useState<CatalogFilter>('none');
+  const pendingFirst = useRef(false);
   const navigate = useNavigate();
 
   // Keep typing instant while the server-side query runs debounced
@@ -52,6 +56,16 @@ const LegacyInventory: React.FC = () => {
     isFetching,
     refetch,
   } = useInventoryProductsPage(debouncedSearchTerm, activeStockFilter, page, PAGE_SIZE);
+  const completion = useCatalogCompletion(
+    businessContext?.business_id ?? null,
+    debouncedSearchTerm,
+    activeStockFilter,
+    specFilter,
+    page,
+    PAGE_SIZE,
+  );
+  const shownProducts = specFilter === 'none' ? products : completion.products;
+  const shownTotal = specFilter === 'none' ? matchingCount : completion.total;
 
   // Global counters over the whole catalog (never derived from the loaded page)
   const { counts, refetch: refetchCounts } = useInventoryStockCounts();
@@ -59,19 +73,27 @@ const LegacyInventory: React.FC = () => {
   // Reset to the first page whenever the query changes
   React.useEffect(() => {
     setPage(1);
-  }, [debouncedSearchTerm, activeStockFilter]);
+  }, [debouncedSearchTerm, activeStockFilter, specFilter]);
+
+  React.useEffect(() => {
+    if (pendingFirst.current && shownProducts[0]) {
+      pendingFirst.current = false;
+      setEditingProduct(shownProducts[0] as Product);
+    }
+  }, [shownProducts, page]);
 
   const handleProductUpdated = React.useCallback(() => {
     refetch();
     refetchCounts();
-  }, [refetch, refetchCounts]);
+    void completion.refetch();
+  }, [refetch, refetchCounts, completion]);
 
   const handleProductDeleted = React.useCallback(() => {
     refetch();
     refetchCounts();
   }, [refetch, refetchCounts]);
 
-  const totalPages = Math.max(1, Math.ceil(matchingCount / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(shownTotal / PAGE_SIZE));
   const { inStock, lowStock, outOfStock, totalUnits, total: totalProducts } = counts;
 
 
@@ -134,6 +156,21 @@ const LegacyInventory: React.FC = () => {
           searchTerm={searchTerm}
           onSearchChange={setSearchTerm}
         />
+        {catalog === 'active' ? (
+          <label className="flex items-center gap-2 text-sm">
+            השלמת מפרט צמיג
+            <select className="h-10 rounded-md border bg-background px-2" value={specFilter} onChange={(event) => setSpecFilter(event.target.value as CatalogFilter)}>
+              <option value="none">כל המוצרים</option>
+              <option value="missing_technical">מפרט טכני חסר</option>
+              <option value="technical_unverified">מפרט טכני לא מאומת</option>
+              <option value="technical_partial">מפרט טכני מאומת חלקית</option>
+              <option value="missing_performance">דירוג ביצועים חסר</option>
+              <option value="performance_unresolved">רלוונטיות ביצועים לא ידועה</option>
+              <option value="performance_unverified">ביצועים לא מאומתים</option>
+              <option value="performance_partial">ביצועים מאומתים חלקית</option>
+            </select>
+          </label>
+        ) : null}
 
         {/* סטטיסטיקות המלאי */}
         <InventoryStats
@@ -156,8 +193,12 @@ const LegacyInventory: React.FC = () => {
           />
         ) : (
         <>
+        {specFilter !== 'none' && completion.isLoading ? (
+          <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>
+        ) : (
+        <>
         <InventoryTable
-          products={products as unknown as Product[]}
+          products={shownProducts as unknown as Product[]}
           searchTerm={debouncedSearchTerm}
           onEditProduct={setEditingProduct}
           onDeleteProduct={setDeletingProduct}
@@ -168,9 +209,9 @@ const LegacyInventory: React.FC = () => {
         {/* עימוד — הדפדפן מרנדר עמוד אחד בכל רגע נתון */}
         <div className="flex items-center justify-between gap-2 pt-2">
           <p className="text-sm text-gray-600">
-            {matchingCount === 0
+            {shownTotal === 0
               ? 'לא נמצאו מוצרים'
-              : `מציג ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, matchingCount)} מתוך ${matchingCount} מוצרים`}
+              : `מציג ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, shownTotal)} מתוך ${shownTotal} מוצרים`}
           </p>
           <div className="flex items-center gap-2">
             <Button
@@ -196,6 +237,8 @@ const LegacyInventory: React.FC = () => {
         </div>
         </>
         )}
+        </>
+        )}
 
         {/* דיאלוגים */}
         <EditProductDialog
@@ -203,6 +246,24 @@ const LegacyInventory: React.FC = () => {
           open={!!editingProduct}
           onOpenChange={(open) => !open && setEditingProduct(null)}
           onProductUpdated={handleProductUpdated}
+          position={{
+            index: Math.max(0, shownProducts.findIndex((item) => item.id === editingProduct?.id)),
+            total: shownTotal,
+          }}
+          onAdvance={() => {
+            const index = shownProducts.findIndex((item) => item.id === editingProduct?.id);
+            const next = index >= 0 ? shownProducts[index + 1] : undefined;
+            if (next) setEditingProduct(next as Product);
+            else if (page * PAGE_SIZE < shownTotal) {
+              pendingFirst.current = true;
+              setPage((current) => current + 1);
+            }
+          }}
+          onRetreat={() => {
+            const index = shownProducts.findIndex((item) => item.id === editingProduct?.id);
+            const previous = index > 0 ? shownProducts[index - 1] : undefined;
+            if (previous) setEditingProduct(previous as Product);
+          }}
         />
 
         <DeleteProductDialog
