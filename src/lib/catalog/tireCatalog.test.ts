@@ -18,12 +18,34 @@ import {
   registrationErrorMessage,
   searchableManufacturer,
   specConflicts,
+  SAVE_OUTCOME_MESSAGE,
+  UNCERTAIN_OVERLAP_MS,
+  beginSave,
+  catalogErrorMessage,
+  completedStage,
+  confirmationOwnsTechnicalWrite,
+  decideUncertainFollowUp,
+  keepTechnicalInspection,
+  mayStillBeRunning,
+  needsReconcile,
+  planEditorSave,
+  planExplicitConfirmation,
+  planTechnicalVerification,
+  productMetadataPatch,
+  reconcilePersistedBrand,
+  reuseOperationKey,
+  SAVE_STAGE_BUDGET_MS,
+  settleSave,
+  skippedStage,
+  stagePlanTimings,
+  thresholdWriteNeeded,
   withRegisteredManufacturer,
   speedRank,
   stockMatches,
   technicalCompleteness,
   triToBoolean,
   validateSpec,
+  type SpecDraft,
 } from './tireCatalog.ts';
 
 const verified = { ...emptySpec(), verificationState: 'verified' as const, widthMm: 295, aspectRatio: 30, rimInch: 21, construction: 'R' as const, loadIndex: 102, speedRating: 'Y' };
@@ -114,5 +136,357 @@ assert.equal(concurrencyTokenAfterFailure('loaded', 'newer', null), 'loaded');
 assert.equal(concurrencyTokenAfterFailure('loaded', 'newer', 'own-write'), 'loaded');
 assert.equal(concurrencyTokenAfterFailure('loaded', 'own-write', 'own-write'), 'own-write');
 assert.equal(isStale('loaded', 'own-write'), true);
+
+const continental = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const technical = {
+  ...emptySpec(),
+  tireModelId: 'model',
+  modelName: 'Eco Contact 6',
+  widthMm: 195,
+  aspectRatio: 65,
+  rimInch: 15,
+  construction: 'R' as const,
+  loadIndex: 91,
+  speedRating: 'V' as const,
+};
+const storedProduct = {
+  name: 'Continental Eco Contact 6',
+  barcode: '4019238055887',
+  price: 320,
+  cost: 180,
+  location: null,
+  expirationDate: null,
+  image: null,
+  categoryId: null,
+  whatsapp: false,
+};
+const sameDraft = {
+  name: storedProduct.name,
+  barcode: storedProduct.barcode,
+  price: storedProduct.price,
+  cost: storedProduct.cost,
+  location: '',
+  expirationDate: '',
+  image: '',
+  categoryId: '',
+  whatsapp: false,
+};
+const unchangedPatch = productMetadataPatch(storedProduct, sameDraft, storedProduct.cost);
+const unchanged = planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental.toUpperCase(),
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: thresholdWriteNeeded(5, 5, 5),
+  specChanged: false,
+  omitCost: false,
+});
+assert.equal(technicalCompleteness(technical).filled, 6);
+assert.equal(performanceCompleteness(technical).filled, 0);
+assert.equal(technical.euApplicability, 'unknown');
+assert.equal(technical.utqgApplicability, 'unknown');
+assert.equal(unchanged.updateProduct, false);
+assert.equal(unchanged.manufacturerRpc, false);
+assert.equal(unchanged.saveSpec, false);
+assert.equal(unchanged.technicalVerification, null);
+assert.equal(unchanged.confirmPerformance, false);
+assert.equal(specConflicts(technical, null, continental).some((item) => item.code === 'cross_manufacturer'), false);
+const technicalOnly = planExplicitConfirmation('technical', '2026-12-13T07:00:00.000Z');
+assert.equal(technicalOnly.ok, true);
+if (technicalOnly.ok) {
+  assert.equal(technicalOnly.technical, true);
+  assert.equal(technicalOnly.performance, false);
+  assert.equal(technicalOnly.expectedUpdatedAt, '2026-12-13T07:00:00.000Z');
+}
+
+const partialPerformance = { ...technical, euApplicability: 'applicable' as const, wetGrip: 'C' };
+assert.equal(performanceCompleteness(partialPerformance).unresolved, true);
+assert.equal(performanceCompleteness(partialPerformance).filled > 0, true);
+assert.equal(buildSpecWrite(technical, partialPerformance).columns.wet_grip_class, 'C');
+assert.equal(buildSpecWrite(technical, partialPerformance).columns.verification_state, undefined);
+assert.equal(buildSpecWrite(technical, partialPerformance).columns.performance_verification_state, undefined);
+const partialPlan = planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental,
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: true,
+  omitCost: false,
+});
+assert.equal(partialPlan.manufacturerRpc, false);
+assert.equal(partialPlan.confirmPerformance, false);
+assert.equal(partialPlan.saveSpec, true);
+
+const completePerformance = {
+  ...technical,
+  euApplicability: 'applicable' as const,
+  wetGrip: 'A',
+  fuel: 'B',
+  noiseDb: 71,
+  noiseClass: 'B',
+  euEvidence: 'label' as const,
+  utqgApplicability: 'not_applicable' as const,
+};
+assert.equal(performanceCanBeVerified(completePerformance), true);
+assert.equal(planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental,
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: buildSpecWrite(technical, completePerformance).changed,
+  omitCost: false,
+}).technicalVerification, null);
+
+const laterPerformance = planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental,
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: true,
+  omitCost: false,
+});
+assert.equal(laterPerformance.saveSpec, true);
+assert.equal(laterPerformance.manufacturerRpc, false);
+assert.equal(laterPerformance.updateProduct, false);
+
+assert.equal(unchanged.saveThreshold, false);
+const reopen = stagePlanTimings({
+  stock: false,
+  product: unchanged.updateProduct,
+  threshold: unchanged.saveThreshold,
+  manufacturer: unchanged.manufacturerRpc,
+  spec: unchanged.saveSpec,
+  technical_confirmation: false,
+});
+assert.deepEqual(reopen.map((item) => item.action), ['skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
+assert.ok(reopen.every((item) => item.ms === 0));
+
+const reverify = planExplicitConfirmation('technical', 'persisted-token');
+assert.equal(reverify.ok && reverify.expectedUpdatedAt, 'persisted-token');
+assert.equal(planExplicitConfirmation('performance', null).ok, false);
+
+const technicalWrite = buildSpecWrite(technical, { ...technical, widthMm: 205 });
+assert.equal(technicalWrite.columns.width_mm, 205);
+assert.equal(technicalWrite.columns.wet_grip_class, undefined);
+const performanceWrite = buildSpecWrite(technical, { ...partialPerformance });
+assert.equal(performanceWrite.columns.width_mm, undefined);
+assert.equal(performanceWrite.columns.wet_grip_class, 'C');
+const combinedWrite = buildSpecWrite(technical, { ...partialPerformance, widthMm: 205 });
+assert.equal(combinedWrite.columns.width_mm, 205);
+assert.equal(combinedWrite.columns.wet_grip_class, 'C');
+
+const registered = planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental,
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: false,
+  omitCost: false,
+});
+assert.equal(registered.manufacturerRpc, false);
+const realManufacturerChange = planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: false,
+  omitCost: false,
+});
+assert.equal(realManufacturerChange.manufacturerRpc, true);
+assert.equal(realManufacturerChange.expectedBrandId, continental);
+assert.equal(Object.prototype.hasOwnProperty.call(realManufacturerChange.productPatch, 'brand_id'), false);
+const directBrand = planEditorSave({
+  storedBrandId: null,
+  selectedBrandId: continental,
+  specExists: false,
+  metadataPatch: {},
+  thresholdChanged: false,
+  specChanged: false,
+  omitCost: false,
+});
+assert.equal(directBrand.manufacturerRpc, false);
+assert.equal(directBrand.productPatch.brand_id, continental);
+
+assert.equal(catalogErrorMessage(new Error('40001 manufacturer changed before correction')).includes('רעננו'), true);
+assert.equal(isStale('loaded-token', 'server-token'), true);
+assert.equal(concurrencyTokenAfterFailure('loaded-token', 'server-token', null), 'loaded-token');
+
+const failedNetwork = await settleSave(async () => { throw new Error('Failed to fetch'); });
+assert.equal(failedNetwork.ok, false);
+assert.equal(failedNetwork.pending, false);
+assert.equal(catalogErrorMessage(new Error('Failed to fetch')).includes('החיבור נקטע'), true);
+assert.equal(catalogErrorMessage(new Error('catalog request timed out')).includes('מעבר לזמן'), true);
+assert.equal(catalogErrorMessage(new Error('57014 canceling statement due to statement timeout')).includes('לא סומנה הצלחה'), true);
+assert.equal(catalogErrorMessage(new Error('product manufacturer conflicts with the assigned tire model')).includes('לא עודכן'), true);
+assert.equal(beginSave(true).started, false);
+assert.equal(beginSave(false).started, true);
+
+assert.equal(needsReconcile(new Error('catalog request timed out')), true);
+assert.equal(needsReconcile(new Error('57014 canceling statement due to statement timeout')), true);
+assert.equal(needsReconcile(new Error('23514 product manufacturer conflicts with the assigned tire model')), false);
+assert.equal(reconcilePersistedBrand(continental, continental.toUpperCase()), 'applied');
+assert.equal(reconcilePersistedBrand(continental, null), 'not_applied');
+assert.equal(reconcilePersistedBrand(continental, undefined), 'unknown');
+
+const stockKey = reuseOperationKey(null, 'sale-1', 'key-a');
+assert.equal(reuseOperationKey(stockKey, 'sale-1', 'key-b').key, 'key-a');
+assert.equal(reuseOperationKey(stockKey, 'sale-2', 'key-b').key, 'key-b');
+
+const advanced = advanceAfterSave(true, 0, 2);
+assert.equal(advanced.advance, true);
+assert.equal(advanceAfterSave(false, 0, 2).advance, false);
+assert.equal(advanceAfterSave(unchanged.updateProduct === false && unchanged.manufacturerRpc === false, 0, 2).advance, true);
+
+const measured = completedStage('manufacturer', Date.now() - 12);
+assert.equal(measured.action, 'completed');
+assert.ok(measured.ms >= 12 && measured.ms < SAVE_STAGE_BUDGET_MS);
+assert.equal(skippedStage('manufacturer').ms, 0);
+const plannedVerification = (requested: boolean, draft: SpecDraft, canVerify = true, blockingConflict = false) => {
+  const verification = planTechnicalVerification({ requested, canVerify, draft, blockingConflict });
+  const specChanged = verification.outcome === 'verify' ? false : buildSpecWrite(technical, draft).changed;
+  return {
+    verification,
+    plan: planEditorSave({
+      storedBrandId: continental,
+      selectedBrandId: continental,
+      specExists: true,
+      metadataPatch: unchangedPatch,
+      thresholdChanged: false,
+      specChanged,
+      omitCost: false,
+      technicalVerification: verification.state,
+    }),
+  };
+};
+
+const zeroPerformance = plannedVerification(true, technical);
+assert.equal(zeroPerformance.verification.state, 'verified');
+assert.equal(zeroPerformance.plan.confirmPerformance, false);
+assert.equal(zeroPerformance.plan.saveSpec, false);
+assert.equal(technical.euApplicability, 'unknown');
+
+const partialRatings = plannedVerification(true, partialPerformance);
+assert.equal(partialRatings.verification.state, 'verified');
+assert.equal(partialRatings.plan.confirmPerformance, false);
+assert.equal(partialRatings.plan.technicalVerification, 'verified');
+
+const withoutInspection = plannedVerification(false, { ...technical, widthMm: 205 });
+assert.equal(withoutInspection.verification.outcome, 'skip');
+assert.equal(withoutInspection.plan.technicalVerification, null);
+assert.equal(withoutInspection.plan.saveSpec, true);
+assert.equal(withoutInspection.plan.confirmPerformance, false);
+
+const fullConfirmation = plannedVerification(true, technical);
+assert.equal(fullConfirmation.verification.outcome, 'verify');
+assert.equal(fullConfirmation.plan.technicalVerification, 'verified');
+assert.equal(SAVE_OUTCOME_MESSAGE.verified, 'המפרט הטכני נשמר ואומת בהצלחה');
+
+const oneField = { ...emptySpec(), widthMm: 195 };
+const partialConfirmation = plannedVerification(true, oneField);
+assert.equal(partialConfirmation.verification.state, 'partial');
+assert.equal(partialConfirmation.plan.saveSpec, false);
+assert.equal(SAVE_OUTCOME_MESSAGE.partial, 'המפרט הטכני נשמר ואומת חלקית');
+
+const unauthorized = plannedVerification(true, technical, false);
+assert.equal(unauthorized.verification.outcome, 'unauthorized');
+assert.equal(unauthorized.plan.technicalVerification, null);
+assert.equal(unauthorized.plan.saveSpec, false);
+
+assert.equal(advanceAfterSave(true, 0, 2).advance, true);
+assert.equal(advanceAfterSave(false, 0, 2).advance, false);
+
+const emptyRequest = planTechnicalVerification({ requested: true, canVerify: true, draft: emptySpec(), blockingConflict: false });
+assert.equal(emptyRequest.outcome, 'not_allowed');
+assert.equal(SAVE_OUTCOME_MESSAGE.verificationFailed, 'הנתונים נשמרו, אך האימות לא הושלם');
+
+const nextProduct = { ...technical, tireModelId: 'other-model' };
+assert.equal(keepTechnicalInspection(true, technical, nextProduct), false);
+assert.equal(keepTechnicalInspection(true, technical, { ...technical, widthMm: 205 }), false);
+assert.equal(keepTechnicalInspection(true, technical, { ...technical, internalSku: 'SKU-1' }), true);
+assert.equal(keepTechnicalInspection(true, technical, partialPerformance), true);
+assert.equal(keepTechnicalInspection(false, technical, technical), false);
+
+const verifiedTechnical = { ...technical, verificationState: 'verified' as const, updatedAt: 'token-1' };
+const skuWrite = buildSpecWrite(verifiedTechnical, { ...verifiedTechnical, internalSku: 'SKU-1' });
+assert.equal(skuWrite.columns.verification_state, undefined);
+assert.equal(skuWrite.columns.internal_sku, 'SKU-1');
+const identityWrite = buildSpecWrite(verifiedTechnical, { ...verifiedTechnical, widthMm: 205 });
+assert.equal(identityWrite.columns.verification_state, 'unverified');
+
+const repeat = plannedVerification(false, technical);
+assert.equal(repeat.plan.updateProduct, false);
+assert.equal(repeat.plan.manufacturerRpc, false);
+assert.equal(repeat.plan.saveSpec, false);
+assert.equal(repeat.plan.saveThreshold, false);
+assert.equal(repeat.plan.technicalVerification, null);
+
+const recheck = confirmationOwnsTechnicalWrite(verifiedTechnical, verifiedTechnical);
+assert.equal(recheck.outsideChanged, false);
+assert.equal(recheck.technicalColumnsChanged, false);
+assert.equal(recheck.duplicatesTechnicalColumns, false);
+const widthOwned = confirmationOwnsTechnicalWrite(verifiedTechnical, { ...verifiedTechnical, widthMm: 205 });
+assert.equal(widthOwned.duplicatesTechnicalColumns, false);
+assert.equal(widthOwned.technicalColumnsChanged, true);
+assert.equal(Object.prototype.hasOwnProperty.call(widthOwned.outsideColumns, 'width_mm'), false);
+
+assert.equal(unchanged.manufacturerRpc, false);
+assert.equal(planEditorSave({
+  storedBrandId: continental,
+  selectedBrandId: continental.toUpperCase(),
+  specExists: true,
+  metadataPatch: unchangedPatch,
+  thresholdChanged: false,
+  specChanged: false,
+  omitCost: false,
+}).manufacturerRpc, false);
+
+assert.equal(mayStillBeRunning(new Error('40001 manufacturer changed before correction')), false);
+assert.equal(mayStillBeRunning(new Error('57014 canceling statement due to statement timeout')), false);
+assert.equal(mayStillBeRunning(new Error('40P01 deadlock detected')), false);
+assert.equal(mayStillBeRunning(new Error('catalog request timed out')), true);
+assert.equal(decideUncertainFollowUp('previous', 1_000, 1_000 + UNCERTAIN_OVERLAP_MS - 1), 'hold');
+assert.equal(decideUncertainFollowUp('unknown', 1_000, 1_500), 'hold');
+assert.equal(decideUncertainFollowUp('applied', 1_000, 1_500), 'adopt');
+assert.equal(decideUncertainFollowUp('previous', 1_000, 1_000 + UNCERTAIN_OVERLAP_MS), 'proceed');
+assert.equal(SAVE_OUTCOME_MESSAGE.uncertain, 'לא ניתן לאשר את תוצאת השמירה כרגע');
+assert.equal(SAVE_OUTCOME_MESSAGE.changes, 'השינויים נשמרו בהצלחה');
+
+const performanceOnly = planExplicitConfirmation('performance', 'token-performance');
+assert.equal(performanceOnly.ok, true);
+if (performanceOnly.ok) {
+  assert.equal(performanceOnly.technical, false);
+  assert.equal(performanceOnly.performance, true);
+}
+assert.equal(plannedVerification(true, completePerformance).plan.confirmPerformance, false);
+
+const verificationStages = stagePlanTimings({
+  stock: false,
+  product: false,
+  threshold: false,
+  manufacturer: false,
+  spec: fullConfirmation.plan.saveSpec,
+  technical_confirmation: fullConfirmation.plan.technicalVerification != null,
+});
+assert.deepEqual(verificationStages.map((item) => item.action), ['skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'scheduled']);
+
+console.log(
+  'S42B34 unchanged Continental stages',
+  reopen.map((item) => `${item.stage}:${item.action}:${item.ms}ms`).join(' '),
+  `budget=${SAVE_STAGE_BUDGET_MS}ms`,
+  `overlap=${UNCERTAIN_OVERLAP_MS}ms`,
+  `measuredManufacturer=${measured.ms}ms`,
+);
+console.log(
+  'S42B34 verification stages',
+  verificationStages.map((item) => `${item.stage}:${item.action}:${item.ms}ms`).join(' '),
+  `followUp=hold:${decideUncertainFollowUp('previous', 0, 1)}`,
+  `adopt:${decideUncertainFollowUp('applied', 0, 1)}`,
+  `proceed:${decideUncertainFollowUp('previous', 0, UNCERTAIN_OVERLAP_MS)}`,
+);
 
 console.log('tireCatalog.test.ts PASS');

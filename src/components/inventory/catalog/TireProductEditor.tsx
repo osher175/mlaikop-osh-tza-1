@@ -27,7 +27,6 @@ import {
   performanceCanBeVerified,
   performanceCompleteness,
   specConflicts,
-  technicalCanBePartial,
   technicalCompleteness,
   verificationLabel,
   type Applicability,
@@ -95,7 +94,6 @@ interface TireProductEditorProps {
   checkedPerformance: boolean;
   onCheckedTechnical: (value: boolean) => void;
   onCheckedPerformance: (value: boolean) => void;
-  onConfirmTechnical: (state: 'partial' | 'verified') => void;
   onConfirmPerformance: (state: 'partial' | 'verified') => void;
   loading: boolean;
   catalogError: string | null;
@@ -242,7 +240,7 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
   brands, aliases = [], modelAliases = [], manufacturerStatus = 'ready', modelStatus = 'ready', brandQuery, onBrandQuery, models, modelQuery, onModelQuery,
   onRegisterManufacturer, onRegisterModel, initialRegistration = null, spec, drafting, onStartTire, onSpec,
   actorName, performanceActorName, canVerify, canRegisterModel, checkedTechnical, checkedPerformance,
-  onCheckedTechnical, onCheckedPerformance, onConfirmTechnical, onConfirmPerformance, loading, catalogError,
+  onCheckedTechnical, onCheckedPerformance, onConfirmPerformance, loading, catalogError,
   positionLabel, onPrevious, onNext, onCancel, onSave, onSaveNext, showAging,
 }) => {
   const [registration, setRegistration] = React.useState<'manufacturer' | 'model' | null>(initialRegistration);
@@ -253,7 +251,6 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
   const technical = shown ? technicalCompleteness(shown) : { filled: 0, total: 6, unresolved: false };
   const performance = shown ? performanceCompleteness(shown) : { filled: 0, total: 7, unresolved: false };
   const conflicts = shown ? specConflicts(shown, models.find((model) => model.id === shown.tireModelId)?.brandId ?? null, general.brandId || null) : [];
-  const blocking = conflicts.some((conflict) => conflict.code !== 'unresolved_model' && conflict.code !== 'legacy_mark');
   const visibleModels = models.filter((model) => !general.brandId || model.brandId === general.brandId);
   const brandName = brands.find((brand) => brand.id === general.brandId)?.name ?? '';
   const brandList = manufacturerListState(manufacturerStatus, brands.length);
@@ -467,15 +464,15 @@ export const TireProductEditor: React.FC<TireProductEditorProps> = ({
                   </details>
                 </div>
                 {conflicts.map((conflict) => <p key={conflict.code} className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">{conflict.message}</p>)}
-                <label className="flex items-center justify-between gap-3 rounded-xl bg-primary/10 p-4 text-sm">
-                  <span>בדקתי את המפרט מול הצמיג בפועל</span>
-                  <input type="checkbox" className="h-5 w-5 accent-primary" checked={checkedTechnical} onChange={(event) => onCheckedTechnical(event.target.checked)} />
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" disabled={!canVerify || !checkedTechnical || loading || blocking || !technicalCanBePartial(shown)} onClick={() => onConfirmTechnical('partial')}>אימות חלקי</Button>
-                  <Button type="button" disabled={!canVerify || !checkedTechnical || loading || blocking || technical.unresolved} onClick={() => onConfirmTechnical('verified')}>אימות מלא</Button>
-                  {!canVerify ? <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">אין הרשאת אימות. אפשר לערוך את המפרט לפי הרשאת המוצר, בלי לאשר אותו.</p> : null}
-                </div>
+                {canVerify ? (
+                  <label className="flex items-center justify-between gap-3 rounded-xl bg-primary/10 p-4 text-sm">
+                    <span>
+                      בדקתי את המפרט מול הצמיג בפועל
+                      <span className="mt-1 block text-xs font-normal text-muted-foreground">השמירה תאמת את המפרט הטכני הנוכחי. שינוי בזהות הטכנית דורש סימון מחדש.</span>
+                    </span>
+                    <input type="checkbox" className="h-5 w-5 accent-primary" checked={checkedTechnical} onChange={(event) => onCheckedTechnical(event.target.checked)} />
+                  </label>
+                ) : <p className="rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">אין הרשאת אימות. אפשר לערוך את המפרט לפי הרשאת המוצר, בלי לאשר אותו.</p>}
               </div>
             ) : null
           )}

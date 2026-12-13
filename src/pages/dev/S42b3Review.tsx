@@ -168,7 +168,6 @@ const S42b3Review = () => {
             checkedPerformance={screen !== 'denied'}
             onCheckedTechnical={() => undefined}
             onCheckedPerformance={() => undefined}
-            onConfirmTechnical={() => undefined}
             onConfirmPerformance={() => undefined}
             loading={false}
             catalogError={null}

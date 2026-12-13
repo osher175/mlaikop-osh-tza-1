@@ -4,9 +4,12 @@ import {
   booleanToTri,
   buildSpecWrite,
   catalogErrorMessage,
+  draftForOutsideWrite,
   concurrencyTokenAfterFailure,
   emptySpec,
   isStale,
+  needsReconcile,
+  SAVE_STAGE_BUDGET_MS,
   type Applicability,
   type SpecDraft,
   type VerificationState,
@@ -199,11 +202,30 @@ export const canVerifyTechnical = async (businessId: string): Promise<boolean> =
   return data === true;
 };
 
+const rawCatalogError = (error: { message?: string; code?: string } | null) => {
+  if (!error) return;
+  throw new Error(`${error.code ?? ''} ${error.message ?? 'catalog rpc failed'}`.trim());
+};
+
+export const runBudgeted = async <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SAVE_STAGE_BUDGET_MS);
+  try {
+    return await run(controller.signal);
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('catalog request timed out');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const persistColumns = async (
   businessId: string,
   productId: string,
   previous: SpecDraft | null,
   next: SpecDraft,
+  signal?: AbortSignal,
 ) => {
   const write = buildSpecWrite(previous ?? emptySpec(), next);
   if (!previous) {
@@ -211,6 +233,7 @@ const persistColumns = async (
       .from('product_tire_specs')
       .insert({ product_id: productId, business_id: businessId, ...write.columns })
       .select('*')
+      .abortSignal(signal ?? new AbortController().signal)
       .single();
     if (error) throw new Error(catalogErrorMessage(error));
     return draftFromRow(data);
@@ -223,7 +246,8 @@ const persistColumns = async (
     .eq('business_id', businessId)
     .eq('product_id', productId)
     .eq('updated_at', previous.updatedAt)
-    .select('*');
+    .select('*')
+    .abortSignal(signal ?? new AbortController().signal);
   if (error) throw new Error(catalogErrorMessage(error));
   const row = data?.[0];
   if (!row) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
@@ -235,7 +259,8 @@ export const saveTireSpec = async (
   productId: string,
   previous: SpecDraft | null,
   next: SpecDraft,
-) => persistColumns(businessId, productId, previous, next);
+  signal?: AbortSignal,
+) => persistColumns(businessId, productId, previous, next, signal);
 
 export const confirmTechnicalSpec = async (
   businessId: string,
@@ -244,30 +269,53 @@ export const confirmTechnicalSpec = async (
   next: SpecDraft,
   state: 'partial' | 'verified',
 ) => {
-  const saved = await persistColumns(businessId, productId, previous, next);
+  const baseline = previous ?? emptySpec();
+  const outside = draftForOutsideWrite(baseline, next);
+  const outsideWrite = buildSpecWrite(baseline, outside);
+  const saved = !previous || outsideWrite.changed
+    ? await runBudgeted((signal) => persistColumns(businessId, productId, previous, outside, signal))
+    : previous;
   const fresh = await loadTireSpec(businessId, productId);
   if (!fresh || isStale(saved.updatedAt, fresh.updatedAt)) {
     throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
   }
   if (!fresh.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  const { error } = await supabase.rpc('confirm_product_tire_specification_at', {
-    p_business_id: businessId,
-    p_product_id: productId,
-    p_tire_model_id: fresh.tireModelId,
-    p_width_mm: fresh.widthMm,
-    p_aspect_ratio: fresh.aspectRatio,
-    p_rim_inch: fresh.rimInch,
-    p_construction: fresh.construction,
-    p_load_index: fresh.loadIndex,
-    p_speed_rating: fresh.speedRating,
-    p_extra_load: fresh.extraLoad === 'yes' ? true : fresh.extraLoad === 'no' ? false : null,
-    p_run_flat: fresh.runFlat === 'yes' ? true : fresh.runFlat === 'no' ? false : null,
-    p_acoustic_foam: fresh.acousticFoam === 'yes' ? true : fresh.acousticFoam === 'no' ? false : null,
-    p_oem_homologation: fresh.oemHomologation,
-    p_verification_state: state,
-    p_expected_updated_at: fresh.updatedAt,
-  });
-  if (error) throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+  try {
+    await runBudgeted(async (signal) => {
+      const { error } = await supabase.rpc('confirm_product_tire_specification_at', {
+        p_business_id: businessId,
+        p_product_id: productId,
+        p_tire_model_id: next.tireModelId,
+        p_width_mm: next.widthMm,
+        p_aspect_ratio: next.aspectRatio,
+        p_rim_inch: next.rimInch,
+        p_construction: next.construction,
+        p_load_index: next.loadIndex,
+        p_speed_rating: next.speedRating,
+        p_extra_load: next.extraLoad === 'yes' ? true : next.extraLoad === 'no' ? false : null,
+        p_run_flat: next.runFlat === 'yes' ? true : next.runFlat === 'no' ? false : null,
+        p_acoustic_foam: next.acousticFoam === 'yes' ? true : next.acousticFoam === 'no' ? false : null,
+        p_oem_homologation: next.oemHomologation,
+        p_verification_state: state,
+        p_expected_updated_at: fresh.updatedAt,
+      }).abortSignal(signal);
+      rawCatalogError(error);
+    });
+  } catch (error) {
+    if (needsReconcile(error)) {
+      const current = await loadTireSpec(businessId, productId).catch(() => null);
+      if (
+        current
+        && current.verificationState === state
+        && current.updatedAt
+        && current.updatedAt !== fresh.updatedAt
+        && current.verifiedAt
+        && current.verifiedBy
+      ) return current;
+      throw error instanceof Error ? error : new Error('catalog request timed out');
+    }
+    throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+  }
   const confirmed = await loadTireSpec(businessId, productId);
   if (!confirmed || confirmed.verificationState !== state || !confirmed.verifiedAt || !confirmed.verifiedBy) {
     throw new Error('האימות לא נרשם בשרת.');
@@ -282,30 +330,47 @@ export const confirmPerformanceSpec = async (
   next: SpecDraft,
   state: 'partial' | 'verified',
 ) => {
-  const saved = await persistColumns(businessId, productId, previous, next);
+  const saved = await runBudgeted((signal) => persistColumns(businessId, productId, previous, next, signal));
   const fresh = await loadTireSpec(businessId, productId);
   if (!fresh || isStale(saved.updatedAt, fresh.updatedAt)) {
     throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
   }
   if (!fresh.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  const { error } = await supabase.rpc('confirm_product_tire_performance_at', {
-    p_business_id: businessId,
-    p_product_id: productId,
-    p_wet_grip_class: fresh.wetGrip,
-    p_fuel_efficiency_class: fresh.fuel,
-    p_external_noise_db: fresh.noiseDb,
-    p_external_noise_class: fresh.noiseClass,
-    p_eu_label_applicability: fresh.euApplicability,
-    p_eu_label_evidence: fresh.euEvidence,
-    p_utqg_traction: fresh.utqgTraction,
-    p_utqg_temperature: fresh.utqgTemperature,
-    p_utqg_treadwear: fresh.utqgTreadwear,
-    p_utqg_applicability: fresh.utqgApplicability,
-    p_utqg_sidewall_evidence: fresh.utqgEvidence,
-    p_performance_verification_state: state,
-    p_expected_updated_at: fresh.updatedAt,
-  });
-  if (error) throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+  try {
+    await runBudgeted(async (signal) => {
+      const { error } = await supabase.rpc('confirm_product_tire_performance_at', {
+        p_business_id: businessId,
+        p_product_id: productId,
+        p_wet_grip_class: fresh.wetGrip,
+        p_fuel_efficiency_class: fresh.fuel,
+        p_external_noise_db: fresh.noiseDb,
+        p_external_noise_class: fresh.noiseClass,
+        p_eu_label_applicability: fresh.euApplicability,
+        p_eu_label_evidence: fresh.euEvidence,
+        p_utqg_traction: fresh.utqgTraction,
+        p_utqg_temperature: fresh.utqgTemperature,
+        p_utqg_treadwear: fresh.utqgTreadwear,
+        p_utqg_applicability: fresh.utqgApplicability,
+        p_utqg_sidewall_evidence: fresh.utqgEvidence,
+        p_performance_verification_state: state,
+        p_expected_updated_at: fresh.updatedAt,
+      }).abortSignal(signal);
+      rawCatalogError(error);
+    });
+  } catch (error) {
+    if (needsReconcile(error)) {
+      const current = await loadTireSpec(businessId, productId).catch(() => null);
+      if (
+        current
+        && current.performanceState === state
+        && current.updatedAt
+        && current.updatedAt !== fresh.updatedAt
+        && current.performanceVerifiedAt
+      ) return current;
+      throw error instanceof Error ? error : new Error('catalog request timed out');
+    }
+    throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+  }
   const confirmed = await loadTireSpec(businessId, productId);
   if (!confirmed || confirmed.performanceState !== state || !confirmed.performanceVerifiedAt) {
     throw new Error('אימות הביצועים לא נרשם בשרת.');
@@ -321,14 +386,46 @@ export const setProductManufacturer = async (
   expectedBrandId: string | null,
 ) => {
   if (!specExists) return 'direct' as const;
-  const { error } = await supabase.rpc('catalog_set_product_manufacturer_at', {
-    p_business_id: businessId,
-    p_product_id: productId,
-    p_brand_id: brandId,
-    p_expected_brand_id: expectedBrandId,
+  await runBudgeted(async (signal) => {
+    const { error } = await supabase.rpc('catalog_set_product_manufacturer_at', {
+      p_business_id: businessId,
+      p_product_id: productId,
+      p_brand_id: brandId,
+      p_expected_brand_id: expectedBrandId,
+    }).abortSignal(signal);
+    rawCatalogError(error);
   });
-  if (error) throw new Error(catalogErrorMessage(error));
   return 'rpc' as const;
+};
+
+export const loadProductEditorFields = async (businessId: string, productId: string) => {
+  const data = await runBudgeted(async (signal) => {
+    const result = await supabase
+      .from('products')
+      .select('name, barcode, price, cost, location, expiration_date, image, product_category_id, enable_whatsapp_supplier_notification, brand_id')
+      .eq('id', productId)
+      .eq('business_id', businessId)
+      .abortSignal(signal)
+      .maybeSingle();
+    rawCatalogError(result.error);
+    return result.data;
+  });
+  return data;
+};
+
+export const loadProductBrandId = async (businessId: string, productId: string): Promise<string | null> => {
+  const data = await runBudgeted(async (signal) => {
+    const result = await supabase
+      .from('products')
+      .select('brand_id')
+      .eq('id', productId)
+      .eq('business_id', businessId)
+      .abortSignal(signal)
+      .maybeSingle();
+    rawCatalogError(result.error);
+    return result.data;
+  });
+  return data?.brand_id ?? null;
 };
 
 export const listBusinessSpecs = async (businessId: string) => {

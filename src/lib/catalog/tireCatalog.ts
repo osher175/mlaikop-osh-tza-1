@@ -217,7 +217,7 @@ export const specConflicts = (
       message: 'שם הדגם הישן אינו מקושר לדגם קנוני. הוא נשאר לא מזוהה.',
     });
   }
-  if (draft.tireModelId != null && (productBrandId == null || modelBrandId !== productBrandId)) {
+  if (draft.tireModelId != null && modelBrandId != null && normalizeBrandId(modelBrandId) !== normalizeBrandId(productBrandId)) {
     conflicts.push({
       code: 'cross_manufacturer',
       message: 'הדגם שנבחר שייך ליצרן אחר.',
@@ -498,10 +498,277 @@ export const stockMatches = (
   return quantity > threshold;
 };
 
+/** Client budget for one editor write. The database timeout is unchanged. */
+export const SAVE_STAGE_BUDGET_MS = 8000;
+
+export const normalizeBrandId = (value: string | null | undefined): string | null => {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '' || trimmed === 'none') return null;
+  return trimmed.toLowerCase();
+};
+
+export const sameBrand = (left: string | null | undefined, right: string | null | undefined) =>
+  normalizeBrandId(left) === normalizeBrandId(right);
+
+const emptyToNull = (value: string | null | undefined) => {
+  const trimmed = value?.trim() ?? '';
+  return trimmed === '' ? null : trimmed;
+};
+
+const moneyOrNull = (value: number | string | null | undefined) => {
+  if (value == null || value === '') return null;
+  const number = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+export interface EditorSavePlan {
+  productPatch: Record<string, string | number | boolean | null>;
+  updateProduct: boolean;
+  manufacturerRpc: boolean;
+  expectedBrandId: string | null;
+  requestedBrandId: string | null;
+  saveThreshold: boolean;
+  saveSpec: boolean;
+  technicalVerification: 'verified' | 'partial' | null;
+  confirmPerformance: false;
+}
+
+/** Performance confirmation stays on its own action. A real manufacturer change still uses the guarded RPC. */
+export const planEditorSave = (input: {
+  storedBrandId: string | null;
+  selectedBrandId: string | null;
+  specExists: boolean;
+  metadataPatch: Record<string, string | number | boolean | null>;
+  thresholdChanged: boolean;
+  specChanged: boolean;
+  omitCost: boolean;
+  technicalVerification?: 'verified' | 'partial' | null;
+}): EditorSavePlan => {
+  const productPatch = { ...input.metadataPatch };
+  if (input.omitCost) delete productPatch.cost;
+  const expectedBrandId = normalizeBrandId(input.storedBrandId);
+  const requestedBrandId = normalizeBrandId(input.selectedBrandId);
+  const brandChanged = expectedBrandId !== requestedBrandId;
+  if (brandChanged && !input.specExists) productPatch.brand_id = requestedBrandId;
+  return {
+    productPatch,
+    updateProduct: Object.keys(productPatch).length > 0,
+    manufacturerRpc: brandChanged && input.specExists,
+    expectedBrandId,
+    requestedBrandId,
+    saveThreshold: input.thresholdChanged,
+    saveSpec: input.specChanged,
+    technicalVerification: input.technicalVerification ?? null,
+    confirmPerformance: false,
+  };
+};
+
+export const planTechnicalVerification = (input: {
+  requested: boolean;
+  canVerify: boolean;
+  draft: SpecDraft | null;
+  blockingConflict: boolean;
+}): { state: 'verified' | 'partial' | null; outcome: 'skip' | 'verify' | 'unauthorized' | 'not_allowed' } => {
+  if (!input.requested) return { state: null, outcome: 'skip' };
+  if (!input.canVerify) return { state: null, outcome: 'unauthorized' };
+  if (!input.draft || input.blockingConflict) return { state: null, outcome: 'not_allowed' };
+  if (!technicalCompleteness(input.draft).unresolved) return { state: 'verified', outcome: 'verify' };
+  if (technicalCanBePartial(input.draft)) return { state: 'partial', outcome: 'verify' };
+  return { state: null, outcome: 'not_allowed' };
+};
+
+/** Inspection applies to the draft that was checked. A later technical identity edit requires a new check. */
+export const keepTechnicalInspection = (checked: boolean, previous: SpecDraft, next: SpecDraft) =>
+  checked && !technicalIdentityChanged(previous, next);
+
+export const draftForOutsideWrite = (baseline: SpecDraft, next: SpecDraft): SpecDraft => ({
+  ...next,
+  tireModelId: baseline.tireModelId,
+  widthMm: baseline.widthMm,
+  aspectRatio: baseline.aspectRatio,
+  rimInch: baseline.rimInch,
+  construction: baseline.construction,
+  loadIndex: baseline.loadIndex,
+  speedRating: baseline.speedRating,
+  extraLoad: baseline.extraLoad,
+  runFlat: baseline.runFlat,
+  acousticFoam: baseline.acousticFoam,
+  oemHomologation: baseline.oemHomologation,
+  verificationState: baseline.verificationState,
+  verifiedAt: baseline.verifiedAt,
+  verifiedBy: baseline.verifiedBy,
+});
+
+/** The confirmation RPC writes these fields. A preceding save must leave them out. */
+export const confirmationOwnsTechnicalWrite = (previous: SpecDraft | null, next: SpecDraft) => {
+  const baseline = previous ?? emptySpec();
+  const outside = buildSpecWrite(baseline, draftForOutsideWrite(baseline, next));
+  const full = buildSpecWrite(baseline, next);
+  const outsideKeys = Object.keys(outside.columns);
+  return {
+    outsideColumns: outside.columns,
+    outsideChanged: outside.changed || (!previous && outsideKeys.length === 0),
+    duplicatesTechnicalColumns: CONFIRMATION_WRITE_COLUMNS.some((column) => Object.prototype.hasOwnProperty.call(outside.columns, column)),
+    technicalColumnsChanged: CONFIRMATION_WRITE_COLUMNS.some((column) => Object.prototype.hasOwnProperty.call(full.columns, column)),
+  };
+};
+
+const CONFIRMATION_WRITE_COLUMNS = [
+  'tire_model_id', 'width_mm', 'aspect_ratio', 'rim_inch', 'construction', 'load_index', 'speed_rating',
+  'extra_load', 'run_flat', 'acoustic_foam', 'oem_homologation',
+] as const;
+
+export const SAVE_OUTCOME_MESSAGE = {
+  changes: 'השינויים נשמרו בהצלחה',
+  verified: 'המפרט הטכני נשמר ואומת בהצלחה',
+  partial: 'המפרט הטכני נשמר ואומת חלקית',
+  verificationFailed: 'הנתונים נשמרו, אך האימות לא הושלם',
+  uncertain: 'לא ניתן לאשר את תוצאת השמירה כרגע',
+} as const;
+
+/** A timed-out request may still be running. Do not send another correction until that window has passed. */
+export const UNCERTAIN_OVERLAP_MS = 180_000;
+
+export const decideUncertainFollowUp = (
+  read: 'applied' | 'previous' | 'unknown',
+  openedAt: number | null,
+  now: number,
+): 'adopt' | 'hold' | 'proceed' => {
+  if (read === 'applied') return 'adopt';
+  if (openedAt != null && now - openedAt < UNCERTAIN_OVERLAP_MS) return 'hold';
+  return 'proceed';
+};
+
+export const productMetadataPatch = (
+  stored: {
+    name: string | null;
+    barcode: string | null;
+    price: number | string | null;
+    cost: number | string | null;
+    location: string | null;
+    expirationDate: string | null;
+    image: string | null;
+    categoryId: string | null;
+    whatsapp: boolean | null;
+  },
+  draft: {
+    name: string;
+    barcode: string;
+    price: number | null;
+    cost: number | null;
+    location: string;
+    expirationDate: string;
+    image: string;
+    categoryId: string;
+    whatsapp: boolean;
+  },
+  resolvedCost: number | null,
+): Record<string, string | number | boolean | null> => {
+  const patch: Record<string, string | number | boolean | null> = {};
+  if (draft.name !== (stored.name ?? '')) patch.name = draft.name;
+  const barcode = emptyToNull(draft.barcode);
+  if (barcode !== emptyToNull(stored.barcode)) patch.barcode = barcode;
+  const price = draft.price || null;
+  if (price !== (moneyOrNull(stored.price) || null)) patch.price = price;
+  if (resolvedCost !== moneyOrNull(stored.cost)) patch.cost = resolvedCost;
+  const location = emptyToNull(draft.location);
+  if (location !== emptyToNull(stored.location)) patch.location = location;
+  const expiration = emptyToNull(draft.expirationDate);
+  if (expiration !== emptyToNull(stored.expirationDate)) patch.expiration_date = expiration;
+  const image = emptyToNull(draft.image);
+  if (image !== emptyToNull(stored.image)) patch.image = image;
+  const category = emptyToNull(draft.categoryId);
+  if (category !== emptyToNull(stored.categoryId)) patch.product_category_id = category;
+  if (draft.whatsapp !== (stored.whatsapp ?? false)) patch.enable_whatsapp_supplier_notification = draft.whatsapp;
+  return patch;
+};
+
+/** A missing threshold row is not filled with the displayed default unless the operator changes it. */
+export const thresholdWriteNeeded = (loaded: number | null, hydrated: number | null, draft: number) => {
+  if (hydrated == null) return false;
+  if (loaded == null) return draft !== hydrated;
+  return draft !== loaded;
+};
+
+export const planExplicitConfirmation = (
+  domain: 'technical' | 'performance',
+  updatedAt: string | null,
+) => {
+  if (!updatedAt) return { ok: false as const, reason: 'missing_token' as const };
+  return {
+    ok: true as const,
+    technical: domain === 'technical',
+    performance: domain === 'performance',
+    expectedUpdatedAt: updatedAt,
+  };
+};
+
+export const reuseOperationKey = (
+  current: { signature: string; key: string } | null,
+  signature: string,
+  nextKey: string,
+) => (current?.signature === signature ? current : { signature, key: nextKey });
+
+export const reconcilePersistedBrand = (
+  requestedBrandId: string | null,
+  reloadedBrandId: string | null | undefined,
+): 'applied' | 'not_applied' | 'unknown' => {
+  if (reloadedBrandId === undefined) return 'unknown';
+  return sameBrand(requestedBrandId, reloadedBrandId) ? 'applied' : 'not_applied';
+};
+
+export const needsReconcile = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|504|502|503|statement timeout|57014|canceling statement|lock timeout|55P03|deadlock|40P01/i.test(message);
+};
+
+/** A browser abort or a dropped response does not prove the database transaction ended. A SQLSTATE does. */
+export const mayStillBeRunning = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (/57014|40P01|55P03|40001|23514|42501/i.test(message)) return false;
+  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|\b504\b|\b502\b|\b503\b/i.test(message);
+};
+
+export const settleSave = async (run: () => Promise<boolean>): Promise<{ ok: boolean; pending: false }> => {
+  try {
+    return { ok: await run() === true, pending: false };
+  } catch {
+    return { ok: false, pending: false };
+  }
+};
+
+export const beginSave = (inFlight: boolean) => (inFlight ? { started: false as const } : { started: true as const });
+
+export interface StageTiming {
+  stage: 'stock' | 'product' | 'threshold' | 'manufacturer' | 'spec' | 'technical_confirmation';
+  action: 'skipped' | 'scheduled' | 'completed' | 'failed' | 'reconciled' | 'held';
+  ms: number;
+}
+
+export const skippedStage = (stage: StageTiming['stage']): StageTiming => ({ stage, action: 'skipped', ms: 0 });
+
+export const completedStage = (
+  stage: StageTiming['stage'],
+  startedAt: number,
+  action: StageTiming['action'] = 'completed',
+): StageTiming => ({ stage, action, ms: Math.max(0, Date.now() - startedAt) });
+
+export const stagePlanTimings = (actions: Record<StageTiming['stage'], boolean>): StageTiming[] =>
+  (['stock', 'product', 'threshold', 'manufacturer', 'spec', 'technical_confirmation'] as const).map((stage) =>
+    actions[stage] ? { stage, action: 'scheduled' as const, ms: 0 } : skippedStage(stage));
+
 export const catalogErrorMessage = (error: unknown): string => {
   const message = error instanceof Error ? error.message : String(error ?? '');
   if (/not authorized|access denied|42501|permission denied/i.test(message)) return 'אין הרשאה לפעולה הזו.';
   if (/changed before confirmation|changed before correction|40001/i.test(message)) return 'המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.';
+  if (/catalog request timed out|statement timeout|57014|canceling statement/i.test(message)) return 'השמירה נמשכה מעבר לזמן הסביר. נבדק מה נשמר, ולא סומנה הצלחה כל עוד התוצאה לא אומתה.';
+  if (/lock timeout|55P03/i.test(message)) return 'השמירה המתינה לנעילה ולא הושלמה. לא סומנה הצלחה.';
+  if (/deadlock|40P01/i.test(message)) return 'השמירה התנגשה בפעולה אחרת ולא הושלמה. לא סומנה הצלחה.';
+  if (/failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted/i.test(message)) return 'החיבור נקטע לפני שהתקבלה תשובה. לא סומן שהשמירה הצליחה.';
+  if (/product manufacturer conflicts with the assigned tire model/i.test(message)) return 'היצרן שנבחר אינו היצרן של הדגם השמור. היצרן לא עודכן.';
+  if (/changing a verified manufacturer requires explicit correction/i.test(message)) return 'שינוי יצרן במפרט מאומת נדחה. היצרן לא עודכן.';
+  if (/manufacturer correction ticket was not consumed/i.test(message)) return 'תיקון היצרן לא הושלם. היצרן לא עודכן.';
+  if (/manufacturer does not exist/i.test(message)) return 'היצרן שנבחר אינו קיים.';
   if (/could not find the function|PGRST202|schema cache/i.test(message)) return 'בדיקת המקביליות עדיין לא מותקנת בשרת. הפעולה לא בוצעה.';
   if (/model name does not match/i.test(message)) return 'שם הדגם אינו תואם לדגם הקנוני.';
   if (/different manufacturer/i.test(message)) return 'הדגם שייך ליצרן אחר.';
@@ -511,5 +778,6 @@ export const catalogErrorMessage = (error: unknown): string => {
   if (/platform administrator|shared catalog/i.test(message)) return 'רישום דגם או כינוי חדש שמור למנהל הפלטפורמה.';
   if (/unknown performance value cannot be verified/i.test(message)) return 'אי אפשר לאמת דירוג כשחלק מהקבוצות עדיין לא ידועות.';
   if (/empty specification cannot be verified/i.test(message)) return 'אי אפשר לאמת מפרט ריק.';
+  if (/[\u0590-\u05FF]/.test(message)) return message;
   return 'השמירה נדחתה והנתונים שנשמרו קודם לא הוצגו כהצלחה מלאה.';
 };
