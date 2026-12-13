@@ -717,16 +717,148 @@ export const reconcilePersistedBrand = (
   return sameBrand(requestedBrandId, reloadedBrandId) ? 'applied' : 'not_applied';
 };
 
-export const needsReconcile = (error: unknown): boolean => {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|504|502|503|statement timeout|57014|canceling statement|lock timeout|55P03|deadlock|40P01/i.test(message);
+/** PostgREST rejects with a plain object: `{ code, message, details, hint }`, not always an Error. */
+export const catalogErrorParts = (error: unknown): { code: string; message: string } => {
+  if (typeof error === 'string') return { code: '', message: error };
+  if (error == null || typeof error !== 'object') return { code: '', message: '' };
+  const record = error as { code?: unknown; message?: unknown; details?: unknown; error?: unknown };
+  const nested = record.error != null && typeof record.error === 'object'
+    ? record.error as { code?: unknown; message?: unknown }
+    : null;
+  const code = [record.code, nested?.code].find((item) => typeof item === 'string') ?? '';
+  const message = [
+    error instanceof Error ? error.message : null,
+    typeof record.message === 'string' ? record.message : null,
+    typeof record.details === 'string' ? record.details : null,
+    typeof nested?.message === 'string' ? nested.message : null,
+  ].find((item): item is string => Boolean(item)) ?? '';
+  return { code, message };
 };
+
+const catalogErrorSignal = (error: unknown) => {
+  const parts = catalogErrorParts(error);
+  return `${parts.code} ${parts.message}`.trim();
+};
+
+export const needsReconcile = (error: unknown): boolean => {
+  if (isDefinitiveConflict(error)) return false;
+  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|504|502|503|statement timeout|57014|canceling statement|lock timeout|55P03|deadlock|40P01/i.test(catalogErrorSignal(error));
+};
+
+export const CATALOG_CONFLICT_MESSAGE = 'המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.';
+
+/** PT409 is the business conflict. 40001 remains recognized so an older response is not treated as uncertain. */
+export const isDefinitiveConflict = (error: unknown): boolean =>
+  /\bPT409\b|\b40001\b|changed before confirmation|changed before correction|changed before verification|המפרט השתנה בינתיים/i.test(catalogErrorSignal(error));
 
 /** A browser abort or a dropped response does not prove the database transaction ended. A SQLSTATE does. */
 export const mayStillBeRunning = (error: unknown): boolean => {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-  if (/57014|40P01|55P03|40001|23514|42501/i.test(message)) return false;
-  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|\b504\b|\b502\b|\b503\b/i.test(message);
+  if (isDefinitiveConflict(error)) return false;
+  const signal = catalogErrorSignal(error);
+  if (/57014|40P01|55P03|23514|42501/i.test(signal)) return false;
+  return /catalog request timed out|failed to fetch|networkerror|network request failed|load failed|aborterror|the user aborted|gateway timeout|\b504\b|\b502\b|\b503\b/i.test(signal);
+};
+
+export type CatalogConflictHold = { productId: string } | null;
+
+export const noteCatalogConflict = (productId: string): CatalogConflictHold => ({ productId });
+
+export const catalogConflictBlocksSave = (hold: CatalogConflictHold, productId: string) =>
+  Boolean(hold && hold.productId === productId);
+
+/** Closing the editor or opening another product does not reconcile the conflict. */
+export const catalogConflictAfterProductChange = (
+  hold: CatalogConflictHold,
+  _nextProductId: string | null,
+): CatalogConflictHold => hold;
+
+export type CatalogConflictTokens = {
+  productId: string;
+  brandId: string | null;
+  specUpdatedAt: string | null;
+  ready: boolean;
+};
+
+export type CatalogConflictSession = {
+  hold: CatalogConflictHold;
+  openedProductId: string | null;
+  tokens: CatalogConflictTokens | null;
+};
+
+export const initialCatalogConflictSession = (): CatalogConflictSession => ({
+  hold: null,
+  openedProductId: null,
+  tokens: null,
+});
+
+/** Reopening invalidates concurrency tokens. The list row is not copied in, and a hold stays until a successful refresh. */
+export const reopenCatalogProduct = (session: CatalogConflictSession, productId: string | null): CatalogConflictSession => ({
+  hold: session.hold,
+  openedProductId: productId,
+  tokens: productId ? { productId, brandId: null, specUpdatedAt: null, ready: false } : null,
+});
+
+export const catalogSaveDecision = (session: CatalogConflictSession, productId: string): 'allow' | 'blocked' | 'wait_for_tokens' => {
+  if (catalogConflictBlocksSave(session.hold, productId)) return 'blocked';
+  if (!session.tokens || session.tokens.productId !== productId || !session.tokens.ready) return 'wait_for_tokens';
+  return 'allow';
+};
+
+export const conflictSavedLabels = (persisted: string[], stockPosted: 'remove' | 'add' | 'adjust' | null) => {
+  const stock = stockPosted === 'remove' ? 'המכירה' : stockPosted === 'add' ? 'הקליטה' : stockPosted === 'adjust' ? 'תיקון המלאי' : null;
+  return stock && !persisted.includes(stock) ? [stock, ...persisted] : [...persisted];
+};
+
+/** The failed stage is reported separately from writes that already succeeded. The draft is left untouched. */
+export const recordCatalogConflict = (
+  session: CatalogConflictSession,
+  productId: string,
+  saved: string[],
+  failed: string,
+  kind: 'save' | 'verification',
+) => {
+  const prefix = saved.length ? `נשמר: ${saved.join(', ')}. ` : '';
+  const detail = failed ? `${failed} ` : '';
+  const title = saved.length
+    ? (kind === 'verification' ? 'הנתונים נשמרו, אך האימות לא הושלם' : 'שמירה חלקית')
+    : (kind === 'verification' ? 'האימות לא נשמר' : 'השמירה לא הושלמה');
+  return {
+    session: { ...session, hold: noteCatalogConflict(productId) },
+    title,
+    description: `${prefix}${detail}${CATALOG_CONFLICT_MESSAGE} הטיוטה במסך נשמרה.`,
+    advance: false as const,
+    draftPreserved: true as const,
+  };
+};
+
+/** A failed refresh keeps the hold and the previous tokens. Success replaces the tokens and releases that product's hold. */
+export const refreshCatalogConflict = (
+  session: CatalogConflictSession,
+  productId: string,
+  result: { ok: false } | { ok: true; brandId: string | null; specUpdatedAt: string | null },
+): CatalogConflictSession => {
+  if (!result.ok || session.openedProductId !== productId) return session;
+  return {
+    ...session,
+    hold: session.hold?.productId === productId ? null : session.hold,
+    tokens: { productId, brandId: result.brandId, specUpdatedAt: result.specUpdatedAt, ready: true },
+  };
+};
+
+/** A conflict is never retried. A timeout stays uncertain. Another product can still be saved. */
+export const followCatalogSave = (input: {
+  error: unknown | null;
+  hold: CatalogConflictHold;
+  productId: string;
+  reloadedProductId: string | null;
+}): 'allow' | 'conflict' | 'uncertain' | 'failed' => {
+  if (input.reloadedProductId && input.hold && input.reloadedProductId !== input.hold.productId) return 'allow';
+  const holdNow = catalogConflictAfterProductChange(input.hold, input.reloadedProductId ?? input.productId);
+  if (input.error && isDefinitiveConflict(input.error)) return 'conflict';
+  if (catalogConflictBlocksSave(holdNow, input.productId)) return 'conflict';
+  if (input.error && mayStillBeRunning(input.error)) return 'uncertain';
+  if (input.error) return 'failed';
+  return 'allow';
 };
 
 export const settleSave = async (run: () => Promise<boolean>): Promise<{ ok: boolean; pending: false }> => {
@@ -758,9 +890,9 @@ export const stagePlanTimings = (actions: Record<StageTiming['stage'], boolean>)
     actions[stage] ? { stage, action: 'scheduled' as const, ms: 0 } : skippedStage(stage));
 
 export const catalogErrorMessage = (error: unknown): string => {
-  const message = error instanceof Error ? error.message : String(error ?? '');
+  const message = catalogErrorSignal(error);
   if (/not authorized|access denied|42501|permission denied/i.test(message)) return 'אין הרשאה לפעולה הזו.';
-  if (/changed before confirmation|changed before correction|40001/i.test(message)) return 'המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.';
+  if (isDefinitiveConflict(error)) return CATALOG_CONFLICT_MESSAGE;
   if (/catalog request timed out|statement timeout|57014|canceling statement/i.test(message)) return 'השמירה נמשכה מעבר לזמן הסביר. נבדק מה נשמר, ולא סומנה הצלחה כל עוד התוצאה לא אומתה.';
   if (/lock timeout|55P03/i.test(message)) return 'השמירה המתינה לנעילה ולא הושלמה. לא סומנה הצלחה.';
   if (/deadlock|40P01/i.test(message)) return 'השמירה התנגשה בפעולה אחרת ולא הושלמה. לא סומנה הצלחה.';

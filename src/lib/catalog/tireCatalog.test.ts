@@ -21,8 +21,19 @@ import {
   SAVE_OUTCOME_MESSAGE,
   UNCERTAIN_OVERLAP_MS,
   beginSave,
+  CATALOG_CONFLICT_MESSAGE,
+  catalogConflictBlocksSave,
   catalogErrorMessage,
+  catalogSaveDecision,
   completedStage,
+  conflictSavedLabels,
+  followCatalogSave,
+  initialCatalogConflictSession,
+  isDefinitiveConflict,
+  noteCatalogConflict,
+  recordCatalogConflict,
+  refreshCatalogConflict,
+  reopenCatalogProduct,
   confirmationOwnsTechnicalWrite,
   decideUncertainFollowUp,
   keepTechnicalInspection,
@@ -312,7 +323,28 @@ const directBrand = planEditorSave({
 assert.equal(directBrand.manufacturerRpc, false);
 assert.equal(directBrand.productPatch.brand_id, continental);
 
-assert.equal(catalogErrorMessage(new Error('40001 manufacturer changed before correction')).includes('רעננו'), true);
+assert.equal(catalogErrorMessage(new Error('40001 manufacturer changed before correction')), CATALOG_CONFLICT_MESSAGE);
+assert.equal(catalogErrorMessage(new Error('PT409 manufacturer changed before correction')), CATALOG_CONFLICT_MESSAGE);
+assert.equal(catalogErrorMessage(new Error('PT409 specification changed before confirmation')), CATALOG_CONFLICT_MESSAGE);
+assert.equal(isDefinitiveConflict(new Error('PT409 manufacturer changed before correction')), true);
+assert.equal(isDefinitiveConflict(new Error('40001 specification changed before confirmation')), true);
+assert.equal(isDefinitiveConflict(new Error('specification or brand changed before verification')), true);
+assert.equal(catalogErrorMessage(new Error('specification or brand changed before verification')), CATALOG_CONFLICT_MESSAGE);
+const postgrestConflict = { code: 'PT409', message: 'manufacturer changed before correction', details: '', hint: '' };
+assert.equal(isDefinitiveConflict(postgrestConflict), true);
+assert.equal(catalogErrorMessage(postgrestConflict), CATALOG_CONFLICT_MESSAGE);
+assert.equal(needsReconcile(postgrestConflict), false);
+assert.equal(mayStillBeRunning(postgrestConflict), false);
+assert.equal(isDefinitiveConflict({ code: 'PT409', message: 'conflict' }), true);
+assert.equal(isDefinitiveConflict({ error: { code: '40001', message: 'manufacturer changed before correction' } }), true);
+const coded = new Error('conflict') as Error & { code?: string };
+coded.code = 'PT409';
+assert.equal(isDefinitiveConflict(coded), true);
+assert.equal(isDefinitiveConflict({ code: '23505', message: 'duplicate key' }), false);
+assert.equal(mayStillBeRunning({ message: 'catalog request timed out' }), true);
+assert.equal(needsReconcile({ code: '57014', message: 'canceling statement due to statement timeout' }), true);
+assert.equal(needsReconcile(new Error('PT409 manufacturer changed before correction')), false);
+assert.equal(needsReconcile(new Error('40001 manufacturer changed before correction')), false);
 assert.equal(isStale('loaded-token', 'server-token'), true);
 assert.equal(concurrencyTokenAfterFailure('loaded-token', 'server-token', null), 'loaded-token');
 
@@ -446,6 +478,65 @@ assert.equal(planEditorSave({
 }).manufacturerRpc, false);
 
 assert.equal(mayStillBeRunning(new Error('40001 manufacturer changed before correction')), false);
+assert.equal(mayStillBeRunning(new Error('PT409 manufacturer changed before correction')), false);
+const conflictHold = noteCatalogConflict('product-1');
+assert.equal(followCatalogSave({ error: new Error('PT409 manufacturer changed before correction'), hold: null, productId: 'product-1', reloadedProductId: 'product-1' }), 'conflict');
+assert.equal(followCatalogSave({ error: null, hold: conflictHold, productId: 'product-1', reloadedProductId: 'product-1' }), 'conflict');
+assert.equal(catalogConflictBlocksSave(conflictHold, 'product-1'), true);
+assert.equal(followCatalogSave({ error: null, hold: conflictHold, productId: 'product-2', reloadedProductId: 'product-2' }), 'allow');
+assert.equal(followCatalogSave({ error: new Error('catalog request timed out'), hold: null, productId: 'product-1', reloadedProductId: 'product-1' }), 'uncertain');
+assert.equal(followCatalogSave({ error: postgrestConflict, hold: null, productId: 'product-1', reloadedProductId: 'product-1' }), 'conflict');
+assert.equal(advanceAfterSave(false, 0, 2).advance, false);
+
+const listedProduct = { brandId: 'listed-stale-brand', specUpdatedAt: 'listed-stale-token' };
+const userDraft = { name: 'טיוטת משתמש', brandId: 'wanted-brand' };
+let conflictSession = reopenCatalogProduct(initialCatalogConflictSession(), 'product-1');
+assert.equal(conflictSession.tokens?.brandId, null);
+assert.equal(conflictSession.tokens?.specUpdatedAt, null);
+assert.notEqual(conflictSession.tokens?.brandId, listedProduct.brandId);
+assert.equal(catalogSaveDecision(conflictSession, 'product-1'), 'wait_for_tokens');
+conflictSession = refreshCatalogConflict(conflictSession, 'product-1', { ok: true, brandId: 'server-brand', specUpdatedAt: 'token-1' });
+assert.equal(catalogSaveDecision(conflictSession, 'product-1'), 'allow');
+assert.equal(conflictSession.tokens?.brandId, 'server-brand');
+const partial = conflictSavedLabels(['פרטי המוצר'], 'remove');
+const conflicted = recordCatalogConflict(conflictSession, 'product-1', partial, 'תיקון היצרן לא הושלם.', 'save');
+conflictSession = conflicted.session;
+assert.equal(conflicted.advance, false);
+assert.equal(conflicted.draftPreserved, true);
+assert.equal(conflicted.title, 'שמירה חלקית');
+assert.equal(conflicted.description.includes('המכירה'), true);
+assert.equal(conflicted.description.includes('פרטי המוצר'), true);
+assert.equal(conflicted.description.includes('תיקון היצרן לא הושלם.'), true);
+assert.equal(conflicted.description.includes(CATALOG_CONFLICT_MESSAGE), true);
+assert.equal(conflicted.description.includes('wanted-brand'), false);
+assert.equal(catalogSaveDecision(conflictSession, 'product-1'), 'blocked');
+assert.equal(advanceAfterSave(conflicted.advance, 0, 3).advance, false);
+assert.deepEqual(userDraft, { name: 'טיוטת משתמש', brandId: 'wanted-brand' });
+const failedRefresh = refreshCatalogConflict(conflictSession, 'product-1', { ok: false });
+assert.equal(failedRefresh.hold?.productId, 'product-1');
+assert.equal(failedRefresh.tokens?.brandId, 'server-brand');
+assert.equal(failedRefresh.tokens?.specUpdatedAt, 'token-1');
+assert.equal(catalogSaveDecision(failedRefresh, 'product-1'), 'blocked');
+const reopened = reopenCatalogProduct(failedRefresh, 'product-1');
+assert.equal(reopened.hold?.productId, 'product-1');
+assert.equal(reopened.tokens?.ready, false);
+assert.equal(reopened.tokens?.brandId, null);
+assert.notEqual(reopened.tokens?.brandId, listedProduct.brandId);
+assert.notEqual(reopened.tokens?.specUpdatedAt, listedProduct.specUpdatedAt);
+const failedReopen = refreshCatalogConflict(reopened, 'product-1', { ok: false });
+assert.equal(failedReopen.hold?.productId, 'product-1');
+assert.equal(failedReopen.tokens?.ready, false);
+assert.equal(catalogSaveDecision(failedReopen, 'product-1'), 'blocked');
+const recovered = refreshCatalogConflict(failedReopen, 'product-1', { ok: true, brandId: 'fresh-brand', specUpdatedAt: 'token-2' });
+assert.equal(recovered.hold, null);
+assert.equal(recovered.tokens?.ready, true);
+assert.equal(recovered.tokens?.brandId, 'fresh-brand');
+assert.equal(recovered.tokens?.specUpdatedAt, 'token-2');
+assert.equal(catalogSaveDecision(recovered, 'product-1'), 'allow');
+assert.deepEqual(userDraft, { name: 'טיוטת משתמש', brandId: 'wanted-brand' });
+const otherProduct = refreshCatalogConflict(recordCatalogConflict(recovered, 'product-1', [], 'האימות לא נשמר.', 'verification').session, 'product-2', { ok: true, brandId: 'other', specUpdatedAt: 'other-token' });
+assert.equal(otherProduct.hold?.productId, 'product-1');
+assert.equal(otherProduct.tokens, recovered.tokens);
 assert.equal(mayStillBeRunning(new Error('57014 canceling statement due to statement timeout')), false);
 assert.equal(mayStillBeRunning(new Error('40P01 deadlock detected')), false);
 assert.equal(mayStillBeRunning(new Error('catalog request timed out')), true);

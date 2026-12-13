@@ -33,7 +33,7 @@ import {
   saveTireSpec,
   setProductManufacturer,
 } from '@/lib/catalog/tireCatalogApi';
-import { SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, completedStage, decideUncertainFollowUp, emptySpec, incompatibleModelPatch, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, planTechnicalVerification, productMetadataPatch, reconcilePersistedBrand, registeredModelPatch, registrationErrorMessage, reuseOperationKey, sameBrand, skippedStage, specConflicts, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
+import { CATALOG_CONFLICT_MESSAGE, SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, catalogSaveDecision, completedStage, conflictSavedLabels, decideUncertainFollowUp, emptySpec, incompatibleModelPatch, initialCatalogConflictSession, isDefinitiveConflict, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, planTechnicalVerification, productMetadataPatch, recordCatalogConflict, reconcilePersistedBrand, refreshCatalogConflict, registeredModelPatch, registrationErrorMessage, reopenCatalogProduct, reuseOperationKey, sameBrand, skippedStage, specConflicts, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
 import { useCategories } from '@/hooks/useCategories';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRole } from '@/hooks/useUserRole';
@@ -131,6 +131,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   const expectedBrandProductRef = useRef<string | null>(null);
   const thresholdLoadedRef = useRef<number | null>(null);
   const thresholdHydratedRef = useRef<number | null>(null);
+  const conflictSessionRef = useRef(initialCatalogConflictSession());
   const uncertainHoldRef = useRef<{
     at: number;
     productId: string;
@@ -140,6 +141,15 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   } | null>(null);
   specRef.current = spec;
   persistedRef.current = persistedSpec;
+  const openProductId = open && product?.id ? product.id : null;
+  if (conflictSessionRef.current.openedProductId !== openProductId) {
+    conflictSessionRef.current = reopenCatalogProduct(conflictSessionRef.current, openProductId);
+    expectedBrandRef.current = null;
+    if (persistedSpec || spec) {
+      setPersistedSpec(null);
+      setSpec(null);
+    }
+  }
 
   React.useEffect(() => {
     if (!product) {
@@ -151,7 +161,6 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
     }
     if (uncertainHoldRef.current?.productId !== product.id) uncertainHoldRef.current = null;
     expectedBrandProductRef.current = product.id;
-    expectedBrandRef.current = product.brand_id ?? null;
     const fetchThreshold = async () => {
       const { data: thresholdData } = await supabase
         .from('product_thresholds')
@@ -162,7 +171,6 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
       const shown = loaded ?? 5;
       thresholdLoadedRef.current = loaded;
       thresholdHydratedRef.current = shown;
-      expectedBrandRef.current = product.brand_id ?? null;
       setFormData({
         name: product.name || '',
         barcode: product.barcode || '',
@@ -206,15 +214,37 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   }, [product?.id]);
 
   React.useEffect(() => {
-    if (!product || !actingBusinessId) return;
-    void loadTireSpec(actingBusinessId, product.id).then(async (loaded) => {
-      setPersistedSpec(loaded);
-      setSpec(loaded);
-      setActorName(await loadActorName(loaded?.verifiedBy ?? null));
-      setPerformanceActorName(await loadActorName(loaded?.performanceVerifiedBy ?? null));
-    }).catch((error) => setCatalogError(catalogErrorMessage(error)));
-    void canVerifyTechnical(actingBusinessId).then(setCanVerify).catch(() => setCanVerify(false));
-  }, [product, actingBusinessId]);
+    if (!open || !product || !actingBusinessId) return;
+    const productId = product.id;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [loaded, brandId] = await Promise.all([
+          loadTireSpec(actingBusinessId, productId),
+          loadProductBrandId(actingBusinessId, productId),
+        ]);
+        if (cancelled || conflictSessionRef.current.openedProductId !== productId) return;
+        conflictSessionRef.current = refreshCatalogConflict(conflictSessionRef.current, productId, {
+          ok: true,
+          brandId,
+          specUpdatedAt: loaded?.updatedAt ?? null,
+        });
+        if (conflictSessionRef.current.tokens?.ready) expectedBrandRef.current = conflictSessionRef.current.tokens.brandId;
+        setPersistedSpec(loaded);
+        setSpec(loaded);
+        setActorName(await loadActorName(loaded?.verifiedBy ?? null));
+        setPerformanceActorName(await loadActorName(loaded?.performanceVerifiedBy ?? null));
+      } catch (error) {
+        if (cancelled || conflictSessionRef.current.openedProductId !== productId) return;
+        conflictSessionRef.current = refreshCatalogConflict(conflictSessionRef.current, productId, { ok: false });
+        setCatalogError(catalogErrorMessage(error));
+      }
+    })();
+    void canVerifyTechnical(actingBusinessId).then((allowed) => {
+      if (!cancelled) setCanVerify(allowed);
+    }).catch(() => { if (!cancelled) setCanVerify(false); });
+    return () => { cancelled = true; };
+  }, [open, product?.id, actingBusinessId]);
 
   React.useEffect(() => {
     const brandId = formData.brandId;
@@ -286,6 +316,17 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
     const persisted: string[] = [];
 
     try {
+      const saveDecision = catalogSaveDecision(conflictSessionRef.current, product.id);
+      if (saveDecision !== 'allow') {
+        toast({
+          title: 'השמירה לא הושלמה',
+          description: saveDecision === 'blocked'
+            ? `${CATALOG_CONFLICT_MESSAGE} הטיוטה במסך נשמרה.`
+            : 'המוצר לא רוענן מהשרת. השמירה לא נשלחה, והטיוטה נשמרה.',
+          variant: 'destructive',
+        });
+        return false;
+      }
       const oldQuantity = product.quantity || 0;
       const newQuantity = formData.quantity;
       const quantityDiff = newQuantity - oldQuantity;
@@ -683,6 +724,15 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           timings.push(completedStage('manufacturer', manufacturerStarted));
           persisted.push('היצרן');
         } catch (error) {
+          if (isDefinitiveConflict(error)) {
+            const saved = conflictSavedLabels(persisted, stockPosted);
+            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'תיקון היצרן לא הושלם.', 'save');
+            conflictSessionRef.current = reported.session;
+            timings.push(completedStage('manufacturer', manufacturerStarted, 'failed'));
+            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+            if (saved.length) onProductUpdated();
+            return false;
+          }
           let outcome: 'applied' | 'not_applied' | 'unknown' = 'not_applied';
           if (needsReconcile(error)) {
             const reloaded = await loadProductBrandId(actingBusinessId, product.id).catch(() => undefined);
@@ -728,6 +778,15 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           timings.push(completedStage('spec', specStarted));
           persisted.push('מפרט הצמיג');
         } catch (error) {
+          if (isDefinitiveConflict(error)) {
+            const saved = conflictSavedLabels(persisted, stockPosted);
+            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'מפרט הצמיג לא נשמר.', 'save');
+            conflictSessionRef.current = reported.session;
+            timings.push(completedStage('spec', specStarted, 'failed'));
+            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+            if (saved.length) onProductUpdated();
+            return false;
+          }
           let applied = false;
           if (needsReconcile(error)) {
             const reloaded = await loadTireSpec(actingBusinessId, product.id).catch(() => null);
@@ -792,6 +851,15 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           timings.push(completedStage('technical_confirmation', confirmationStarted));
           persisted.push('אימות טכני');
         } catch (error) {
+          if (isDefinitiveConflict(error)) {
+            const saved = conflictSavedLabels(persisted, stockPosted);
+            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'האימות לא נשמר.', 'verification');
+            conflictSessionRef.current = reported.session;
+            timings.push(completedStage('technical_confirmation', confirmationStarted, 'failed'));
+            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+            if (saved.length) onProductUpdated();
+            return false;
+          }
           const recoverable = error instanceof Error && 'recoverableSpec' in error
             ? (error as Error & { recoverableSpec?: SpecDraft | null }).recoverableSpec
             : null;
@@ -837,6 +905,13 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
       return true;
     } catch (error) {
       console.error('Error updating product:', error);
+      if (isDefinitiveConflict(error)) {
+        const reported = recordCatalogConflict(conflictSessionRef.current, product.id, persisted, '', 'save');
+        conflictSessionRef.current = reported.session;
+        toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+        if (persisted.length) onProductUpdated();
+        return false;
+      }
       const message = error instanceof Error ? error.message : '';
       const detail = /[\u0590-\u05FF]/.test(message) ? message : catalogErrorMessage(error) || legacySaleError(error);
       const saved = persisted.length ? `נשמר: ${persisted.join(', ')}. ` : '';
@@ -966,6 +1041,17 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
               onCheckedPerformance={setCheckedPerformance}
               onConfirmPerformance={(state) => { void (async () => {
                 if (!product || !actingBusinessId || !specRef.current) return;
+                const performanceDecision = catalogSaveDecision(conflictSessionRef.current, product.id);
+                if (performanceDecision !== 'allow') {
+                  toast({
+                    title: 'האימות לא נשמר',
+                    description: performanceDecision === 'blocked'
+                      ? `${CATALOG_CONFLICT_MESSAGE} הטיוטה במסך נשמרה.`
+                      : 'המוצר לא רוענן מהשרת. האימות לא נשלח, והטיוטה נשמרה.',
+                    variant: 'destructive',
+                  });
+                  return;
+                }
                 const pending = uncertainHoldRef.current;
                 if (pending && pending.productId === product.id && Date.now() - pending.at < UNCERTAIN_OVERLAP_MS) {
                   toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'הפעולה הקודמת עדיין לא הוכרעה. לא נשלחה בקשת אימות נוספת.' });
@@ -983,6 +1069,12 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                   uncertainHoldRef.current = null;
                   toast({ title: 'אימות הביצועים נשמר', description: 'המאמת והזמן נרשמו בשרת.' });
                 } catch (error) {
+                  if (isDefinitiveConflict(error)) {
+                    const reported = recordCatalogConflict(conflictSessionRef.current, product.id, [], 'אימות הביצועים לא נשמר.', 'verification');
+                    conflictSessionRef.current = reported.session;
+                    toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+                    return;
+                  }
                   const recoverable = error instanceof Error && 'recoverableSpec' in error
                     ? (error as Error & { recoverableSpec?: SpecDraft | null }).recoverableSpec
                     : null;
