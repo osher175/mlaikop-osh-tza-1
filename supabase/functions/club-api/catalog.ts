@@ -8,6 +8,8 @@
  * confirmed_at is not written by the current path, so neither column proves
  * that a supplier received the order. `ordered` rows stay included.
  * `received_pending_costs` is excluded because that status means the goods were received.
+ * retail_unit_price is products.price: VAT-inclusive ILS, exact to the agora.
+ * A missing, negative, or inexact value is unavailable. Cost is never substituted.
  */
 
 export const CLUB_SCOPE = "club";
@@ -34,8 +36,50 @@ export interface StockSourceRow {
   brandName: string | null;
   image: string | null;
   quantity: number | null;
+  /** Catalog `products.price`. VAT-inclusive ILS. Not purchase cost. */
+  sellingPrice: number | string | null;
   updatedAt: string | null;
   archivedAt?: string | null;
+}
+
+/** Catalog unit price. Amount is an exact two-decimal ILS string. VAT is included. */
+export interface RetailUnitPrice {
+  amount: string | null;
+  currency: "ILS";
+  vat: "included";
+  availability: "available" | "unavailable";
+}
+
+export const RETAIL_PRICE_CONTRACT = {
+  currency: "ILS",
+  vat: "included",
+  representation: "decimal_string_2dp",
+  unavailable: "amount_null",
+} as const;
+
+const RETAIL_PRICE_TEXT = /^(\d{1,8})(?:\.(\d{1,2}))?$/;
+
+/** A missing, negative, or inexact value stays unavailable. Nothing is rounded into a price. */
+export function retailUnitPrice(value: number | string | null | undefined): RetailUnitPrice {
+  const unavailable: RetailUnitPrice = {
+    amount: null,
+    currency: "ILS",
+    vat: "included",
+    availability: "unavailable",
+  };
+  if (value === null || value === undefined) return unavailable;
+  const text = typeof value === "number" ? (Number.isFinite(value) ? value.toFixed(2) : "") : value.trim();
+  if (typeof value === "number" && Math.abs(Number(text) - value) > 0.001) return unavailable;
+  const match = RETAIL_PRICE_TEXT.exec(text);
+  if (!match) return unavailable;
+  const whole = String(Number(match[1]));
+  if (!/^\d{1,8}$/.test(whole)) return unavailable;
+  return {
+    amount: `${whole}.${(match[2] ?? "").padEnd(2, "0")}`,
+    currency: "ILS",
+    vat: "included",
+    availability: "available",
+  };
 }
 
 export interface InStockProduct {
@@ -48,6 +92,7 @@ export interface InStockProduct {
   physical_quantity: number;
   updated_at: string | null;
   quantity_meaning: "physical_on_hand";
+  retail_unit_price: RetailUnitPrice;
 }
 
 export interface IncomingSourceRow {
@@ -131,6 +176,7 @@ export function selectInStock(rows: StockSourceRow[]): InStockProduct[] {
       physical_quantity: row.quantity as number,
       updated_at: row.updatedAt,
       quantity_meaning: "physical_on_hand" as const,
+      retail_unit_price: retailUnitPrice(row.sellingPrice),
     }))
     .sort((left, right) => left.product_id.localeCompare(right.product_id));
 }

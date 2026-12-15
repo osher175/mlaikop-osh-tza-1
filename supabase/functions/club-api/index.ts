@@ -1,5 +1,7 @@
 // Mlaiko club read API. GET only. Business id comes from the club API key.
-// Does not alter the RetailIQ contract. No costs, prices, suppliers, or notes.
+// Does not alter the RetailIQ contract. In-stock exposes products.price only:
+// the VAT-inclusive catalog selling price, in ILS, to the agora.
+// No purchase cost, supplier price, margin, or notes.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ClubSourceError, handleClubRequest, type ClubKey } from "./handler.ts";
@@ -75,7 +77,7 @@ Deno.serve(async (req) => {
       loadStock: async (businessId): Promise<StockSourceRow[]> => {
         const { data, error } = await admin
           .from("products")
-          .select("id, name, image, quantity, updated_at, brand_id, brands:brand_id(id,name), archived_at")
+          .select("id, name, image, quantity, price, updated_at, brand_id, brands:brand_id(id,name), archived_at")
           .eq("business_id", businessId);
         if (error) throw new ClubSourceError("stock_unavailable");
         return (data ?? []).map((row) => {
@@ -87,6 +89,7 @@ Deno.serve(async (req) => {
             brandName: brand?.name ?? null,
             image: row.image,
             quantity: row.quantity,
+            sellingPrice: row.price,
             updatedAt: row.updated_at,
             archivedAt: row.archived_at,
           };

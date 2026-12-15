@@ -17,6 +17,7 @@ const stock = (patch: Partial<StockSourceRow>): StockSourceRow => ({
   brandName: "Michelin",
   image: "https://cdn.example/tire.png",
   quantity: 4,
+  sellingPrice: 199.9,
   updatedAt: "2026-11-20T08:00:00.000Z",
   ...patch,
 });
@@ -138,16 +139,57 @@ const stockBody = stockPage.body as {
   collection: string;
   refresh: typeof refresh;
   reservation_meaning: string;
-  data: Array<{ product_id: string; physical_quantity: number; tire_spec: null; tire_spec_verified: boolean; brand: { id: string; name: string }; quantity_meaning: string }>;
+  retail_price_currency: string;
+  retail_price_vat: string;
+  retail_price_representation: string;
+  retail_price_when_unavailable: string;
+  data: Array<{
+    product_id: string;
+    physical_quantity: number;
+    tire_spec: null;
+    tire_spec_verified: boolean;
+    brand: { id: string; name: string };
+    quantity_meaning: string;
+    retail_unit_price: { amount: string | null; currency: string; vat: string; availability: string };
+  }>;
 };
 assert.equal(stockBody.collection, "in_stock");
 assert.deepEqual(stockBody.refresh, refresh);
 assert.equal(stockBody.reservation_meaning, "not_available_to_reserve");
+assert.equal(stockBody.retail_price_currency, "ILS");
+assert.equal(stockBody.retail_price_vat, "included");
+assert.equal(stockBody.retail_price_representation, "decimal_string_2dp");
+assert.equal(stockBody.retail_price_when_unavailable, "amount_null");
 assert.deepEqual(stockBody.data.map((row) => row.product_id), ["p1"]);
 assert.equal(stockBody.data[0].physical_quantity, 4);
 assert.equal(stockBody.data[0].tire_spec, null);
 assert.equal(stockBody.data[0].tire_spec_verified, false);
 assert.equal(stockBody.data[0].quantity_meaning, "physical_on_hand");
+assert.deepEqual(stockBody.data[0].retail_unit_price, {
+  amount: "199.90",
+  currency: "ILS",
+  vat: "included",
+  availability: "available",
+});
+
+const priced = await ask("/in-stock", {
+  stock: [
+    stock({ id: "text", sellingPrice: "320.50" }),
+    stock({ id: "zero-price", sellingPrice: 0 }),
+    stock({ id: "no-price", sellingPrice: null }),
+    stock({ id: "bad-price", sellingPrice: -1 }),
+    stock({ id: "inexact", sellingPrice: 1.234 }),
+  ],
+});
+const pricedBody = priced.body as typeof stockBody;
+const priceOf = (id: string) => pricedBody.data.find((row) => row.product_id === id)?.retail_unit_price;
+assert.deepEqual(pricedBody.data.map((row) => row.product_id), ["bad-price", "inexact", "no-price", "text", "zero-price"]);
+assert.deepEqual(priceOf("text"), { amount: "320.50", currency: "ILS", vat: "included", availability: "available" });
+assert.deepEqual(priceOf("zero-price"), { amount: "0.00", currency: "ILS", vat: "included", availability: "available" });
+assert.deepEqual(priceOf("no-price"), { amount: null, currency: "ILS", vat: "included", availability: "unavailable" });
+assert.deepEqual(priceOf("bad-price"), { amount: null, currency: "ILS", vat: "included", availability: "unavailable" });
+assert.deepEqual(priceOf("inexact"), { amount: null, currency: "ILS", vat: "included", availability: "unavailable" });
+assert.equal("cost" in (priced.body as object), false);
 
 const shipments = [
   purchase({}),
@@ -268,7 +310,7 @@ assert.equal((incomingFailure.body as { code: string }).code, "incoming_unavaila
 assert.equal("data" in (incomingFailure.body as object), false);
 assert.deepEqual((incomingFailure.body as { refresh: typeof refresh }).refresh, refresh);
 
-const forbidden = ["cost", "price", "supplier", "profit", "employee", "customer", "notes", "email", "phone", "agreed_unit_cost"];
+const forbidden = ["cost", "price", "supplier", "profit", "margin", "employee", "customer", "notes", "email", "phone", "agreed_unit_cost"];
 const keysOf = (value: unknown, found = new Set<string>()): Set<string> => {
   if (!value || typeof value !== "object") return found;
   for (const [name, child] of Object.entries(value)) {
@@ -289,8 +331,12 @@ assert.equal(retail.includes("CLUB_SCOPE"), false);
 const selects = clubIndex.match(/\.select\("[^"]+"\)/g) ?? [];
 assert.equal(selects.length >= 3, true);
 for (const select of selects) {
-  for (const word of ["*", "cost", "price", "supplier", "notes", "email"]) assert.equal(select.includes(word), false, select);
+  for (const word of ["*", "cost", "supplier", "notes", "email"]) assert.equal(select.includes(word), false, select);
 }
+const stockSelect = selects.find((select) => select.includes("quantity"));
+assert.equal(stockSelect?.includes("price"), true);
+assert.equal(stockSelect?.includes("cost"), false);
+assert.equal(clubIndex.includes("purchase_unit"), false);
 assert.match(manage, /"club"/);
 assert.match(readFileSync("docs/v2/club-api-scope.UNAPPLIED.sql", "utf8"), /scope IN \('public', 'retail_iq', 'club'\)/);
 assert.match(readFileSync("docs/v2/club-api-cloud-read.sql", "utf8"), /api_keys_scope_check/);
