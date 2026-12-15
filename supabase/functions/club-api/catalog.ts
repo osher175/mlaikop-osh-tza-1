@@ -2,7 +2,10 @@
  * Read-only club catalog rules.
  * physical_quantity is on-hand stock, not quantity available after reservations.
  * expected_on is a calendar date, not a timestamp and not a delivery promise.
- * Tire specs are unverified because the active schema has no product_tire_specs table.
+ * tire_spec is the verified product_tire_specs fitment for that product.
+ * An unverified, partial, or incomplete fitment stays null.
+ * Performance ratings are included only when their own verification is verified.
+ * Evidence images, provenance notes, and employee identities stay internal.
  * Logistics status has no planned value: its default is `ordered`.
  * commercial_status allows draft or confirmed, and its default is confirmed.
  * confirmed_at is not written by the current path, so neither column proves
@@ -29,6 +32,34 @@ export const IMPORT_INCOMING_STATUSES = [
 
 export type SourceType = "purchase_order" | "import_order";
 
+export interface ClubSpecSource {
+  verificationState: string | null;
+  verifiedAt: string | null;
+  updatedAt: string | null;
+  modelName: string | null;
+  widthMm: number | string | null;
+  aspectRatio: number | string | null;
+  rimInch: number | string | null;
+  construction: string | null;
+  loadIndex: number | string | null;
+  speedRating: string | null;
+  extraLoad: boolean | null;
+  runFlat: boolean | null;
+  acousticFoam: boolean | null;
+  oemHomologation: string | null;
+  performanceState: string | null;
+  performanceVerifiedAt: string | null;
+  wetGrip: string | null;
+  fuel: string | null;
+  noiseDb: number | string | null;
+  noiseClass: string | null;
+  euApplicability: string | null;
+  utqgTraction: string | null;
+  utqgTemperature: string | null;
+  utqgTreadwear: number | string | null;
+  utqgApplicability: string | null;
+}
+
 export interface StockSourceRow {
   id: string;
   name: string | null;
@@ -38,6 +69,8 @@ export interface StockSourceRow {
   quantity: number | null;
   /** Catalog `products.price`. VAT-inclusive ILS. Not purchase cost. */
   sellingPrice: number | string | null;
+  /** Verified catalog specification for this product. Null when none is stored. */
+  spec: ClubSpecSource | null;
   updatedAt: string | null;
   archivedAt?: string | null;
 }
@@ -56,6 +89,137 @@ export const RETAIL_PRICE_CONTRACT = {
   representation: "decimal_string_2dp",
   unavailable: "amount_null",
 } as const;
+
+export const TIRE_SPEC_CONTRACT = {
+  meaning: "verified_product_fitment",
+  whenUnverified: "null",
+  performanceWhenUnverified: "null",
+} as const;
+
+const EU_CLASS = new Set(["A", "B", "C", "D", "E"]);
+const NOISE_CLASS = new Set(["A", "B", "C"]);
+const TRACTION = new Set(["AA", "A", "B", "C"]);
+const TEMPERATURE = new Set(["A", "B", "C"]);
+const CONSTRUCTION = new Set(["R", "D", "B"]);
+
+function exactNumber(value: number | string | null, scale: number): number | null {
+  if (value === null || value === undefined) return null;
+  const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const fraction = text.split(".")[1] ?? "";
+  if (fraction.length > scale) return null;
+  if (typeof value === "number" && Math.abs(Number(text) - value) > 0.001) return null;
+  const numeric = Number(text);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function integerIn(value: number | string | null, min: number, max: number): number | null {
+  const numeric = exactNumber(value, 0);
+  if (numeric === null || numeric < min || numeric > max) return null;
+  return numeric;
+}
+
+function letter<T extends string>(value: string | null, allowed: Set<string>): T | null {
+  const text = value?.trim() ?? "";
+  return allowed.has(text) ? text as T : null;
+}
+
+function cleanText(value: string | null): string | null {
+  const text = value?.trim() ?? "";
+  return text ? text : null;
+}
+
+export interface ClubTirePerformance {
+  verified_at: string | null;
+  eu_label: {
+    applicability: "applicable" | "not_applicable";
+    wet_grip: "A" | "B" | "C" | "D" | "E" | null;
+    fuel_efficiency: "A" | "B" | "C" | "D" | "E" | null;
+    external_noise_db: number | null;
+    external_noise_class: "A" | "B" | "C" | null;
+  } | null;
+  utqg: {
+    applicability: "applicable" | "not_applicable";
+    traction: "AA" | "A" | "B" | "C" | null;
+    temperature: "A" | "B" | "C" | null;
+    treadwear: number | null;
+  } | null;
+}
+
+export interface ClubTireSpec {
+  model: string | null;
+  section_width_mm: number;
+  aspect_ratio: number;
+  rim_diameter_in: number;
+  construction: "R" | "D" | "B";
+  load_index: number;
+  speed_rating: string;
+  extra_load: boolean | null;
+  run_flat: boolean | null;
+  acoustic_foam: boolean | null;
+  oem_homologation: string | null;
+  verified_at: string | null;
+  updated_at: string | null;
+  performance: ClubTirePerformance | null;
+}
+
+/** A stored specification becomes public only when its fitment verification is complete. */
+export function clubTireSpec(source: ClubSpecSource | null): ClubTireSpec | null {
+  if (!source || source.verificationState !== "verified") return null;
+  const width = integerIn(source.widthMm, 1, 999);
+  const aspect = integerIn(source.aspectRatio, 1, 100);
+  const rim = exactNumber(source.rimInch, 2);
+  const construction = letter<"R" | "D" | "B">(source.construction, CONSTRUCTION);
+  const load = integerIn(source.loadIndex, 1, 279);
+  const speed = cleanText(source.speedRating);
+  if (width === null || aspect === null || rim === null || rim <= 0 || rim >= 100 || !construction || load === null || !speed) {
+    return null;
+  }
+  return {
+    model: cleanText(source.modelName),
+    section_width_mm: width,
+    aspect_ratio: aspect,
+    rim_diameter_in: rim,
+    construction,
+    load_index: load,
+    speed_rating: speed,
+    extra_load: source.extraLoad,
+    run_flat: source.runFlat,
+    acoustic_foam: source.acousticFoam,
+    oem_homologation: cleanText(source.oemHomologation),
+    verified_at: source.verifiedAt,
+    updated_at: source.updatedAt,
+    performance: clubPerformance(source),
+  };
+}
+
+function clubPerformance(source: ClubSpecSource): ClubTirePerformance | null {
+  if (source.performanceState !== "verified") return null;
+  const euApplicability = source.euApplicability === "applicable" || source.euApplicability === "not_applicable"
+    ? source.euApplicability
+    : null;
+  const utqgApplicability = source.utqgApplicability === "applicable" || source.utqgApplicability === "not_applicable"
+    ? source.utqgApplicability
+    : null;
+  const noise = integerIn(source.noiseDb, 50, 99);
+  const treadwear = integerIn(source.utqgTreadwear, 1, 1000);
+  return {
+    verified_at: source.performanceVerifiedAt,
+    eu_label: euApplicability ? {
+      applicability: euApplicability,
+      wet_grip: euApplicability === "applicable" ? letter(source.wetGrip, EU_CLASS) : null,
+      fuel_efficiency: euApplicability === "applicable" ? letter(source.fuel, EU_CLASS) : null,
+      external_noise_db: euApplicability === "applicable" ? noise : null,
+      external_noise_class: euApplicability === "applicable" ? letter(source.noiseClass, NOISE_CLASS) : null,
+    } : null,
+    utqg: utqgApplicability ? {
+      applicability: utqgApplicability,
+      traction: utqgApplicability === "applicable" ? letter(source.utqgTraction, TRACTION) : null,
+      temperature: utqgApplicability === "applicable" ? letter(source.utqgTemperature, TEMPERATURE) : null,
+      treadwear: utqgApplicability === "applicable" ? treadwear : null,
+    } : null,
+  };
+}
 
 const RETAIL_PRICE_TEXT = /^(\d{1,8})(?:\.(\d{1,2}))?$/;
 
@@ -87,8 +251,8 @@ export interface InStockProduct {
   name: string;
   brand: { id: string; name: string } | null;
   image: string | null;
-  tire_spec: null;
-  tire_spec_verified: false;
+  tire_spec: ClubTireSpec | null;
+  tire_spec_verified: boolean;
   physical_quantity: number;
   updated_at: string | null;
   quantity_meaning: "physical_on_hand";
@@ -166,18 +330,21 @@ export function pageLimit(raw: string | null): number {
 export function selectInStock(rows: StockSourceRow[]): InStockProduct[] {
   return rows
     .filter((row) => row.id && row.name && !row.archivedAt && Number.isInteger(row.quantity) && (row.quantity as number) > 0)
-    .map((row) => ({
+    .map((row) => {
+      const tireSpec = clubTireSpec(row.spec);
+      return {
       product_id: row.id,
       name: row.name as string,
       brand: row.brandId && row.brandName ? { id: row.brandId, name: row.brandName } : null,
       image: row.image?.trim() ? row.image : null,
-      tire_spec: null,
-      tire_spec_verified: false as const,
+      tire_spec: tireSpec,
+      tire_spec_verified: tireSpec !== null,
       physical_quantity: row.quantity as number,
       updated_at: row.updatedAt,
       quantity_meaning: "physical_on_hand" as const,
       retail_unit_price: retailUnitPrice(row.sellingPrice),
-    }))
+    };
+    })
     .sort((left, right) => left.product_id.localeCompare(right.product_id));
 }
 

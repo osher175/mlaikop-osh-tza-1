@@ -1,11 +1,12 @@
 // Mlaiko club read API. GET only. Business id comes from the club API key.
 // Does not alter the RetailIQ contract. In-stock exposes products.price only:
 // the VAT-inclusive catalog selling price, in ILS, to the agora.
-// No purchase cost, supplier price, margin, or notes.
+// No purchase cost, supplier price, margin, evidence image, employee identity, or notes.
+// tire_spec publishes a verified product_tire_specs fitment and verified performance only.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ClubSourceError, handleClubRequest, type ClubKey } from "./handler.ts";
-import type { IncomingSourceRow, StockSourceRow } from "./catalog.ts";
+import type { ClubSpecSource, IncomingSourceRow, StockSourceRow } from "./catalog.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -80,6 +81,42 @@ Deno.serve(async (req) => {
           .select("id, name, image, quantity, price, updated_at, brand_id, brands:brand_id(id,name), archived_at")
           .eq("business_id", businessId);
         if (error) throw new ClubSourceError("stock_unavailable");
+        const specs = await admin
+          .from("product_tire_specs")
+          .select("product_id, model_name, width_mm, aspect_ratio, rim_inch, construction, load_index, speed_rating, extra_load, run_flat, acoustic_foam, oem_homologation, verification_state, verified_at, updated_at, wet_grip_class, fuel_efficiency_class, external_noise_db, external_noise_class, eu_label_applicability, utqg_traction, utqg_temperature, utqg_treadwear, utqg_applicability, performance_verification_state, performance_verified_at")
+          .eq("business_id", businessId);
+        if (specs.error) throw new ClubSourceError("stock_unavailable");
+        const specByProduct = new Map<string, ClubSpecSource>();
+        for (const spec of specs.data ?? []) {
+          if (specByProduct.has(spec.product_id)) continue;
+          specByProduct.set(spec.product_id, {
+            verificationState: spec.verification_state,
+            verifiedAt: spec.verified_at,
+            updatedAt: spec.updated_at,
+            modelName: spec.model_name,
+            widthMm: spec.width_mm,
+            aspectRatio: spec.aspect_ratio,
+            rimInch: spec.rim_inch,
+            construction: spec.construction,
+            loadIndex: spec.load_index,
+            speedRating: spec.speed_rating,
+            extraLoad: spec.extra_load,
+            runFlat: spec.run_flat,
+            acousticFoam: spec.acoustic_foam,
+            oemHomologation: spec.oem_homologation,
+            performanceState: spec.performance_verification_state,
+            performanceVerifiedAt: spec.performance_verified_at,
+            wetGrip: spec.wet_grip_class,
+            fuel: spec.fuel_efficiency_class,
+            noiseDb: spec.external_noise_db,
+            noiseClass: spec.external_noise_class,
+            euApplicability: spec.eu_label_applicability,
+            utqgTraction: spec.utqg_traction,
+            utqgTemperature: spec.utqg_temperature,
+            utqgTreadwear: spec.utqg_treadwear,
+            utqgApplicability: spec.utqg_applicability,
+          });
+        }
         return (data ?? []).map((row) => {
           const brand = brandOf(row.brands as { id?: string; name?: string } | { id?: string; name?: string }[] | null);
           return {
@@ -90,6 +127,7 @@ Deno.serve(async (req) => {
             image: row.image,
             quantity: row.quantity,
             sellingPrice: row.price,
+            spec: specByProduct.get(row.id) ?? null,
             updatedAt: row.updated_at,
             archivedAt: row.archived_at,
           };

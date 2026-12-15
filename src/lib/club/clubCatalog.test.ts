@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { IncomingSourceRow, StockSourceRow } from "../../../supabase/functions/club-api/catalog.ts";
+import type { ClubSpecSource, IncomingSourceRow, StockSourceRow } from "../../../supabase/functions/club-api/catalog.ts";
 import { handleClubRequest, ClubSourceError, type ClubDeps, type ClubKey } from "../../../supabase/functions/club-api/handler.ts";
 
 const now = new Date("2026-11-25T12:00:00.000Z");
@@ -18,6 +18,7 @@ const stock = (patch: Partial<StockSourceRow>): StockSourceRow => ({
   image: "https://cdn.example/tire.png",
   quantity: 4,
   sellingPrice: 199.9,
+  spec: null,
   updatedAt: "2026-11-20T08:00:00.000Z",
   ...patch,
 });
@@ -160,6 +161,9 @@ assert.equal(stockBody.retail_price_currency, "ILS");
 assert.equal(stockBody.retail_price_vat, "included");
 assert.equal(stockBody.retail_price_representation, "decimal_string_2dp");
 assert.equal(stockBody.retail_price_when_unavailable, "amount_null");
+assert.equal((stockPage.body as { tire_spec_meaning: string }).tire_spec_meaning, "verified_product_fitment");
+assert.equal((stockPage.body as { tire_spec_when_unverified: string }).tire_spec_when_unverified, "null");
+assert.equal((stockPage.body as { performance_when_unverified: string }).performance_when_unverified, "null");
 assert.deepEqual(stockBody.data.map((row) => row.product_id), ["p1"]);
 assert.equal(stockBody.data[0].physical_quantity, 4);
 assert.equal(stockBody.data[0].tire_spec, null);
@@ -190,6 +194,62 @@ assert.deepEqual(priceOf("no-price"), { amount: null, currency: "ILS", vat: "inc
 assert.deepEqual(priceOf("bad-price"), { amount: null, currency: "ILS", vat: "included", availability: "unavailable" });
 assert.deepEqual(priceOf("inexact"), { amount: null, currency: "ILS", vat: "included", availability: "unavailable" });
 assert.equal("cost" in (priced.body as object), false);
+
+const verifiedSpec = (patch: Partial<ClubSpecSource> = {}): ClubSpecSource => ({
+  verificationState: "verified",
+  verifiedAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-02T00:00:00.000Z",
+  modelName: "Primacy",
+  widthMm: 205,
+  aspectRatio: 55,
+  rimInch: 16,
+  construction: "R",
+  loadIndex: 91,
+  speedRating: "V",
+  extraLoad: true,
+  runFlat: false,
+  acousticFoam: null,
+  oemHomologation: "MO",
+  performanceState: "verified",
+  performanceVerifiedAt: "2026-12-03T00:00:00.000Z",
+  wetGrip: "A",
+  fuel: "B",
+  noiseDb: 71,
+  noiseClass: "B",
+  euApplicability: "applicable",
+  utqgTraction: "AA",
+  utqgTemperature: "A",
+  utqgTreadwear: 400,
+  utqgApplicability: "applicable",
+  ...patch,
+});
+const specified = await ask("/in-stock", {
+  stock: [
+    stock({ id: "verified", spec: verifiedSpec() }),
+    stock({ id: "partial", spec: verifiedSpec({ verificationState: "partial" }) }),
+    stock({ id: "bare", spec: verifiedSpec({ widthMm: null, performanceState: "unverified" }) }),
+    stock({ id: "fitment-only", spec: verifiedSpec({ performanceState: "unverified" }) }),
+  ],
+});
+const specifiedBody = specified.body as {
+  data: Array<{ product_id: string; tire_spec: Record<string, unknown> | null; tire_spec_verified: boolean; physical_quantity: number }>;
+};
+const specOf = (id: string) => specifiedBody.data.find((row) => row.product_id === id);
+assert.equal(specOf("partial")?.tire_spec, null);
+assert.equal(specOf("partial")?.tire_spec_verified, false);
+assert.equal(specOf("bare")?.tire_spec, null);
+assert.equal(specOf("bare")?.tire_spec_verified, false);
+assert.equal(specOf("verified")?.tire_spec_verified, true);
+assert.equal(specOf("verified")?.physical_quantity, 4);
+assert.equal(specOf("verified")?.tire_spec?.section_width_mm, 205);
+assert.equal(specOf("verified")?.tire_spec?.speed_rating, "V");
+assert.equal((specOf("verified")?.tire_spec?.performance as { eu_label: { wet_grip: string } }).eu_label.wet_grip, "A");
+assert.equal(specOf("fitment-only")?.tire_spec_verified, true);
+assert.equal(specOf("fitment-only")?.tire_spec?.performance, null);
+const published = JSON.stringify(specified.body);
+for (const hidden of ["verified_by", "performance_verified_by", "eu_label_evidence", "utqg_sidewall_evidence", "verification_provenance", "cost"]) {
+  assert.equal(published.includes(hidden), false, hidden);
+}
 
 const shipments = [
   purchase({}),
@@ -331,7 +391,9 @@ assert.equal(retail.includes("CLUB_SCOPE"), false);
 const selects = clubIndex.match(/\.select\("[^"]+"\)/g) ?? [];
 assert.equal(selects.length >= 3, true);
 for (const select of selects) {
-  for (const word of ["*", "cost", "supplier", "notes", "email"]) assert.equal(select.includes(word), false, select);
+  for (const word of ["*", "cost", "supplier", "notes", "email", "verified_by", "evidence", "provenance"]) {
+    assert.equal(select.includes(word), false, select);
+  }
 }
 const stockSelect = selects.find((select) => select.includes("quantity"));
 assert.equal(stockSelect?.includes("price"), true);
