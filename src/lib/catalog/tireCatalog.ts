@@ -624,7 +624,44 @@ export const SAVE_OUTCOME_MESSAGE = {
   partial: 'המפרט הטכני נשמר ואומת חלקית',
   verificationFailed: 'הנתונים נשמרו, אך האימות לא הושלם',
   uncertain: 'לא ניתן לאשר את תוצאת השמירה כרגע',
+  notVerified: 'השמירה אינה אימות. המפרט נשאר לא מאומת עד שסימון הבדיקה נרשם בשרת.',
+  inspectionCleared: 'סימון הבדיקה בוטל כי שדה התאמה השתנה אחרי הסימון. המפרט נשאר לא מאומת.',
 } as const;
+
+/** A new object for the same product must not clear an inspection that is still in progress. */
+export const editorSessionReset = (previousProductId: string | null, nextProductId: string | null) =>
+  previousProductId !== nextProductId;
+
+/** A verification message is allowed only when the reloaded row carries the requested state and both server stamps. */
+export const acceptedTechnicalConfirmation = (
+  row: { verificationState: string; verifiedAt: string | null; verifiedBy: string | null } | null,
+  state: 'verified' | 'partial',
+) => Boolean(row && row.verificationState === state && row.verifiedAt && row.verifiedBy);
+
+export const saveCompletion = (input: {
+  verification: 'verified' | 'partial' | null;
+  wrote: boolean;
+  inspectionChecked: boolean;
+  inspectionCleared: boolean;
+}): { title: string; description: string | null; tone: 'success' | 'neutral' | 'warning' } => {
+  if (input.verification === 'verified') {
+    return { title: SAVE_OUTCOME_MESSAGE.verified, description: null, tone: 'success' };
+  }
+  if (input.verification === 'partial') {
+    return { title: SAVE_OUTCOME_MESSAGE.partial, description: null, tone: 'success' };
+  }
+  if (input.inspectionCleared) {
+    return { title: 'האימות לא נשלח', description: SAVE_OUTCOME_MESSAGE.inspectionCleared, tone: 'warning' };
+  }
+  if (input.inspectionChecked) {
+    return { title: 'האימות לא נרשם', description: 'הבקשה לא אושרה מול הרשומה בשרת.', tone: 'warning' };
+  }
+  return {
+    title: input.wrote ? SAVE_OUTCOME_MESSAGE.changes : 'אין שינויים לשמירה',
+    description: SAVE_OUTCOME_MESSAGE.notVerified,
+    tone: 'neutral',
+  };
+};
 
 /** A timed-out request may still be running. Do not send another correction until that window has passed. */
 export const UNCERTAIN_OVERLAP_MS = 180_000;

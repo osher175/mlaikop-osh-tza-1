@@ -33,7 +33,7 @@ import {
   saveTireSpec,
   setProductManufacturer,
 } from '@/lib/catalog/tireCatalogApi';
-import { CATALOG_CONFLICT_MESSAGE, SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, catalogSaveDecision, completedStage, conflictSavedLabels, decideUncertainFollowUp, emptySpec, incompatibleModelPatch, initialCatalogConflictSession, isDefinitiveConflict, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, planTechnicalVerification, productMetadataPatch, recordCatalogConflict, reconcilePersistedBrand, refreshCatalogConflict, registeredModelPatch, registrationErrorMessage, reopenCatalogProduct, reuseOperationKey, sameBrand, skippedStage, specConflicts, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
+import { CATALOG_CONFLICT_MESSAGE, SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, catalogSaveDecision, completedStage, conflictSavedLabels, decideUncertainFollowUp, editorSessionReset, emptySpec, incompatibleModelPatch, initialCatalogConflictSession, isDefinitiveConflict, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, saveCompletion, planTechnicalVerification, productMetadataPatch, recordCatalogConflict, reconcilePersistedBrand, refreshCatalogConflict, registeredModelPatch, registrationErrorMessage, reopenCatalogProduct, reuseOperationKey, sameBrand, skippedStage, specConflicts, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
 import { useCategories } from '@/hooks/useCategories';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRole } from '@/hooks/useUserRole';
@@ -126,6 +126,9 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   const [actorName, setActorName] = useState<string | null>(null);
   const [performanceActorName, setPerformanceActorName] = useState<string | null>(null);
   const specRef = useRef<SpecDraft | null>(null);
+  const formProductIdRef = useRef<string | null>(null);
+  const technicalIntentRef = useRef(false);
+  const technicalClearedRef = useRef(false);
   const persistedRef = useRef<SpecDraft | null>(null);
   const expectedBrandRef = useRef<string | null>(null);
   const expectedBrandProductRef = useRef<string | null>(null);
@@ -153,12 +156,19 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
 
   React.useEffect(() => {
     if (!product) {
+      formProductIdRef.current = null;
+      technicalIntentRef.current = false;
+      technicalClearedRef.current = false;
       expectedBrandProductRef.current = null;
       expectedBrandRef.current = null;
       thresholdLoadedRef.current = null;
       thresholdHydratedRef.current = null;
       return;
     }
+    if (!editorSessionReset(formProductIdRef.current, product.id)) return;
+    formProductIdRef.current = product.id;
+    technicalIntentRef.current = false;
+    technicalClearedRef.current = false;
     if (uncertainHoldRef.current?.productId !== product.id) uncertainHoldRef.current = null;
     expectedBrandProductRef.current = product.id;
     const fetchThreshold = async () => {
@@ -846,6 +856,8 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           setPersistedSpec(confirmed);
           setSpec(confirmed);
           setCheckedTechnical(false);
+          technicalIntentRef.current = false;
+          technicalClearedRef.current = false;
           setActorName(await loadActorName(confirmed.verifiedBy));
           verificationResult = confirmed.verificationState;
           timings.push(completedStage('technical_confirmation', confirmationStarted));
@@ -882,22 +894,25 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
 
       if (persisted.length || stockPosted || verificationResult) onProductUpdated();
       const wrote = persisted.length > 0 || stockPosted != null;
-      toast({
-        title: verificationResult === 'verified'
-          ? SAVE_OUTCOME_MESSAGE.verified
-          : verificationResult === 'partial'
-            ? SAVE_OUTCOME_MESSAGE.partial
-            : wrote
-              ? SAVE_OUTCOME_MESSAGE.changes
-              : 'אין שינויים לשמירה',
-        description: stockPosted === 'adjust'
-          ? 'נרשם תיקון מלאי'
-          : quantityDiff !== 0
+      const completion = saveCompletion({
+        verification: verificationResult,
+        wrote,
+        inspectionChecked: checkedTechnical,
+        inspectionCleared: technicalClearedRef.current && !verificationResult,
+      });
+      const stockDescription = stockPosted === 'adjust'
+        ? 'נרשם תיקון מלאי'
+        : quantityDiff !== 0
           ? quantityDiff < 0
             ? `נרשמה מכירה של ${Math.abs(quantityDiff)} יחידות`
             : `נרשמה קנייה של ${quantityDiff} יחידות`
-          : undefined,
+          : null;
+      toast({
+        title: completion.title,
+        description: [completion.description, stockDescription].filter(Boolean).join(' '),
+        variant: completion.tone === 'warning' ? 'destructive' : undefined,
       });
+      if (completion.tone === 'success') technicalClearedRef.current = false;
       if (stockPosted === 'adjust') setCorrectionReason('');
       console.info('editor save stages', timings.map((item) => `${item.stage}:${item.action}:${item.ms}ms`).join(' '));
 
@@ -979,7 +994,10 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
               onStartTire={() => { setSpec(emptySpec()); setTab('technical'); }}
               onSpec={(patch) => {
                 const current = specRef.current;
-                if (current && checkedTechnical && !keepTechnicalInspection(true, current, { ...current, ...patch })) setCheckedTechnical(false);
+                if (current && checkedTechnical && !keepTechnicalInspection(true, current, { ...current, ...patch })) {
+                  if (technicalIntentRef.current) technicalClearedRef.current = true;
+                  setCheckedTechnical(false);
+                }
                 setSpec((value) => value ? { ...value, ...patch } : value);
               }}
               actorName={actorName}
@@ -996,7 +1014,10 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                 setSpec((current) => {
                   const patch = incompatibleModelPatch(registered.id, previousBrandId, current, models);
                   if (!current || !patch) return current;
-                  if (checkedTechnical && !keepTechnicalInspection(true, current, { ...current, ...patch })) setCheckedTechnical(false);
+                  if (checkedTechnical && !keepTechnicalInspection(true, current, { ...current, ...patch })) {
+                    if (technicalIntentRef.current) technicalClearedRef.current = true;
+                    setCheckedTechnical(false);
+                  }
                   return { ...current, ...patch };
                 });
                 setBrands((current) => current.some((brand) => brand.id === registered.id) ? current : [...current, { id: registered.id, name: registered.name }].sort((a, b) => a.name.localeCompare(b.name)));
@@ -1020,7 +1041,10 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                 setSpec((current) => {
                   if (!current) return current;
                   const next = { ...current, ...registeredModelPatch(registered) };
-                  if (checkedTechnical && !keepTechnicalInspection(true, current, next)) setCheckedTechnical(false);
+                  if (checkedTechnical && !keepTechnicalInspection(true, current, next)) {
+                    if (technicalIntentRef.current) technicalClearedRef.current = true;
+                    setCheckedTechnical(false);
+                  }
                   return next;
                 });
                 setModels((current) => current.some((model) => model.id === registered.id) ? current : [...current, { id: registered.id, brandId, name: registered.name }]);
@@ -1037,7 +1061,11 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
               }}
               checkedTechnical={checkedTechnical}
               checkedPerformance={checkedPerformance}
-              onCheckedTechnical={setCheckedTechnical}
+              onCheckedTechnical={(checked) => {
+                setCheckedTechnical(checked);
+                technicalIntentRef.current = checked;
+                if (checked) technicalClearedRef.current = false;
+              }}
               onCheckedPerformance={setCheckedPerformance}
               onConfirmPerformance={(state) => { void (async () => {
                 if (!product || !actingBusinessId || !specRef.current) return;

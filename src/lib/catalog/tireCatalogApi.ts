@@ -1,6 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import type { Database } from '@/integrations/supabase/types';
 import {
+  acceptedTechnicalConfirmation,
   booleanToTri,
   buildSpecWrite,
   catalogErrorMessage,
@@ -306,18 +307,16 @@ export const confirmTechnicalSpec = async (
       const current = await loadTireSpec(businessId, productId).catch(() => null);
       if (
         current
-        && current.verificationState === state
         && current.updatedAt
         && current.updatedAt !== fresh.updatedAt
-        && current.verifiedAt
-        && current.verifiedBy
+        && acceptedTechnicalConfirmation(current, state)
       ) return current;
       throw error instanceof Error ? error : new Error('catalog request timed out');
     }
     throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
   }
   const confirmed = await loadTireSpec(businessId, productId);
-  if (!confirmed || confirmed.verificationState !== state || !confirmed.verifiedAt || !confirmed.verifiedBy) {
+  if (!acceptedTechnicalConfirmation(confirmed, state)) {
     throw new Error('האימות לא נרשם בשרת.');
   }
   return confirmed;

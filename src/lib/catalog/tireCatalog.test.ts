@@ -36,7 +36,10 @@ import {
   reopenCatalogProduct,
   confirmationOwnsTechnicalWrite,
   decideUncertainFollowUp,
+  acceptedTechnicalConfirmation,
+  editorSessionReset,
   keepTechnicalInspection,
+  saveCompletion,
   mayStillBeRunning,
   needsReconcile,
   planEditorSave,
@@ -546,6 +549,35 @@ assert.equal(decideUncertainFollowUp('applied', 1_000, 1_500), 'adopt');
 assert.equal(decideUncertainFollowUp('previous', 1_000, 1_000 + UNCERTAIN_OVERLAP_MS), 'proceed');
 assert.equal(SAVE_OUTCOME_MESSAGE.uncertain, 'לא ניתן לאשר את תוצאת השמירה כרגע');
 assert.equal(SAVE_OUTCOME_MESSAGE.changes, 'השינויים נשמרו בהצלחה');
+assert.equal(editorSessionReset(null, 'product-1'), true);
+assert.equal(editorSessionReset('product-1', 'product-1'), false);
+assert.equal(editorSessionReset('product-1', 'product-2'), true);
+const verifiedCompletion = saveCompletion({ verification: 'verified', wrote: true, inspectionChecked: true, inspectionCleared: false });
+assert.equal(verifiedCompletion.title, SAVE_OUTCOME_MESSAGE.verified);
+assert.equal(verifiedCompletion.description, null);
+assert.equal(verifiedCompletion.tone, 'success');
+const ordinarySave = saveCompletion({ verification: null, wrote: true, inspectionChecked: false, inspectionCleared: false });
+assert.equal(ordinarySave.title, SAVE_OUTCOME_MESSAGE.changes);
+assert.equal(ordinarySave.description, SAVE_OUTCOME_MESSAGE.notVerified);
+assert.equal(ordinarySave.tone, 'neutral');
+const untouched = saveCompletion({ verification: null, wrote: false, inspectionChecked: false, inspectionCleared: false });
+assert.equal(untouched.title, 'אין שינויים לשמירה');
+assert.equal(untouched.description, SAVE_OUTCOME_MESSAGE.notVerified);
+const clearedInspection = saveCompletion({ verification: null, wrote: false, inspectionChecked: false, inspectionCleared: true });
+assert.equal(clearedInspection.title, 'האימות לא נשלח');
+assert.equal(clearedInspection.description, SAVE_OUTCOME_MESSAGE.inspectionCleared);
+assert.equal(clearedInspection.tone, 'warning');
+const unconfirmedCheck = saveCompletion({ verification: null, wrote: true, inspectionChecked: true, inspectionCleared: false });
+assert.equal(unconfirmedCheck.title, 'האימות לא נרשם');
+assert.equal(unconfirmedCheck.tone, 'warning');
+assert.equal(catalogErrorMessage(new Error('42501 access denied')), 'אין הרשאה לפעולה הזו.');
+assert.equal(catalogErrorMessage(new Error('unknown performance value cannot be verified')), 'אי אפשר לאמת דירוג כשחלק מהקבוצות עדיין לא ידועות.');
+assert.notEqual(catalogErrorMessage(new Error('האימות לא נרשם בשרת.')), SAVE_OUTCOME_MESSAGE.verified);
+assert.equal(acceptedTechnicalConfirmation(null, 'verified'), false);
+assert.equal(acceptedTechnicalConfirmation({ verificationState: 'unverified', verifiedAt: null, verifiedBy: null }, 'verified'), false);
+assert.equal(acceptedTechnicalConfirmation({ verificationState: 'verified', verifiedAt: '2026-12-17T00:00:00Z', verifiedBy: null }, 'verified'), false);
+assert.equal(acceptedTechnicalConfirmation({ verificationState: 'verified', verifiedAt: '2026-12-17T00:00:00Z', verifiedBy: 'actor' }, 'partial'), false);
+assert.equal(acceptedTechnicalConfirmation({ verificationState: 'verified', verifiedAt: '2026-12-17T00:00:00Z', verifiedBy: 'actor' }, 'verified'), true);
 
 const performanceOnly = planExplicitConfirmation('performance', 'token-performance');
 assert.equal(performanceOnly.ok, true);
