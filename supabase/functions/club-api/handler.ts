@@ -114,6 +114,7 @@ export async function handleClubRequest(input: {
           tire_spec_meaning: TIRE_SPEC_CONTRACT.meaning,
           tire_spec_when_unverified: TIRE_SPEC_CONTRACT.whenUnverified,
           performance_when_unverified: TIRE_SPEC_CONTRACT.performanceWhenUnverified,
+          performance_when_partial: TIRE_SPEC_CONTRACT.performanceWhenPartial,
           refresh,
           data: page.data,
           next_after: page.next_after,

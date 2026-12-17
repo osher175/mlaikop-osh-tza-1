@@ -164,6 +164,7 @@ assert.equal(stockBody.retail_price_when_unavailable, "amount_null");
 assert.equal((stockPage.body as { tire_spec_meaning: string }).tire_spec_meaning, "verified_product_fitment");
 assert.equal((stockPage.body as { tire_spec_when_unverified: string }).tire_spec_when_unverified, "null");
 assert.equal((stockPage.body as { performance_when_unverified: string }).performance_when_unverified, "null");
+assert.equal((stockPage.body as { performance_when_partial: string }).performance_when_partial, "resolved_groups_only");
 assert.deepEqual(stockBody.data.map((row) => row.product_id), ["p1"]);
 assert.equal(stockBody.data[0].physical_quantity, 4);
 assert.equal(stockBody.data[0].tire_spec, null);
@@ -217,10 +218,12 @@ const verifiedSpec = (patch: Partial<ClubSpecSource> = {}): ClubSpecSource => ({
   noiseDb: 71,
   noiseClass: "B",
   euApplicability: "applicable",
+  euEvidence: "label",
   utqgTraction: "AA",
   utqgTemperature: "A",
   utqgTreadwear: 400,
   utqgApplicability: "applicable",
+  utqgEvidence: "sidewall",
   ...patch,
 });
 const specified = await ask("/in-stock", {
@@ -246,6 +249,143 @@ assert.equal(specOf("verified")?.tire_spec?.speed_rating, "V");
 assert.equal((specOf("verified")?.tire_spec?.performance as { eu_label: { wet_grip: string } }).eu_label.wet_grip, "A");
 assert.equal(specOf("fitment-only")?.tire_spec_verified, true);
 assert.equal(specOf("fitment-only")?.tire_spec?.performance, null);
+assert.equal((specOf("verified")?.tire_spec?.performance as { utqg: { traction: string } }).utqg.traction, "AA");
+const performancePage = await ask("/in-stock", {
+  stock: [
+    stock({
+      id: "eu-partial",
+      spec: verifiedSpec({
+        performanceState: "partial",
+        performanceVerifiedAt: "2026-12-17T08:00:00.000Z",
+        wetGrip: "A",
+        fuel: "C",
+        noiseDb: 67,
+        noiseClass: "A",
+        utqgTraction: null,
+        utqgTemperature: null,
+        utqgTreadwear: null,
+        utqgApplicability: "unknown",
+        utqgEvidence: null,
+      }),
+    }),
+    stock({
+      id: "utqg-partial",
+      spec: verifiedSpec({
+        performanceState: "partial",
+        euApplicability: "unknown",
+        wetGrip: null,
+        fuel: null,
+        noiseDb: null,
+        noiseClass: null,
+        euEvidence: null,
+      }),
+    }),
+    stock({
+      id: "stored-unverified",
+      spec: verifiedSpec({ performanceState: "unverified" }),
+    }),
+    stock({
+      id: "missing-evidence",
+      spec: verifiedSpec({ performanceState: "partial", euEvidence: null, utqgApplicability: "unknown", utqgTraction: null, utqgTemperature: null, utqgTreadwear: null, utqgEvidence: null }),
+    }),
+    stock({
+      id: "incomplete-eu",
+      spec: verifiedSpec({ performanceState: "partial", wetGrip: null, utqgApplicability: "unknown", utqgTraction: null, utqgTemperature: null, utqgTreadwear: null, utqgEvidence: null }),
+    }),
+    stock({
+      id: "invalid-noise",
+      spec: verifiedSpec({ performanceState: "partial", noiseDb: 49, utqgApplicability: "unknown", utqgTraction: null, utqgTemperature: null, utqgTreadwear: null, utqgEvidence: null }),
+    }),
+    stock({
+      id: "not-applicable",
+      spec: verifiedSpec({
+        performanceState: "partial",
+        euApplicability: "not_applicable",
+        wetGrip: null,
+        fuel: null,
+        noiseDb: null,
+        noiseClass: null,
+        euEvidence: null,
+        utqgApplicability: "not_applicable",
+        utqgTraction: null,
+        utqgTemperature: null,
+        utqgTreadwear: null,
+        utqgEvidence: null,
+      }),
+    }),
+    stock({
+      id: "stray-not-applicable",
+      spec: verifiedSpec({
+        performanceState: "partial",
+        euApplicability: "not_applicable",
+        wetGrip: "A",
+        utqgApplicability: "unknown",
+        utqgTraction: null,
+        utqgTemperature: null,
+        utqgTreadwear: null,
+        utqgEvidence: null,
+      }),
+    }),
+    stock({
+      id: "neither",
+      spec: verifiedSpec({
+        performanceState: "partial",
+        euApplicability: "unknown",
+        wetGrip: null,
+        fuel: null,
+        noiseDb: null,
+        noiseClass: null,
+        euEvidence: null,
+        utqgApplicability: "unknown",
+        utqgTraction: null,
+        utqgTemperature: null,
+        utqgTreadwear: null,
+        utqgEvidence: null,
+      }),
+    }),
+    stock({
+      id: "unstamped",
+      spec: verifiedSpec({ performanceState: "partial", performanceVerifiedAt: null, utqgApplicability: "unknown", utqgTraction: null, utqgTemperature: null, utqgTreadwear: null, utqgEvidence: null }),
+    }),
+    stock({
+      id: "unverified-fitment",
+      spec: verifiedSpec({ verificationState: "unverified", verifiedAt: null }),
+    }),
+  ],
+});
+const performanceBody = performancePage.body as {
+  data: Array<{ product_id: string; tire_spec: { performance: { verified_at: string; eu_label: Record<string, unknown> | null; utqg: Record<string, unknown> | null } | null } | null; tire_spec_verified: boolean }>;
+};
+const performanceOf = (id: string) => performanceBody.data.find((row) => row.product_id === id);
+assert.deepEqual(performanceOf("eu-partial")?.tire_spec?.performance, {
+  verified_at: "2026-12-17T08:00:00.000Z",
+  eu_label: { applicability: "applicable", wet_grip: "A", fuel_efficiency: "C", external_noise_db: 67, external_noise_class: "A" },
+  utqg: null,
+});
+assert.equal(performanceOf("eu-partial")?.tire_spec_verified, true);
+assert.deepEqual(performanceOf("utqg-partial")?.tire_spec?.performance?.utqg, {
+  applicability: "applicable", traction: "AA", temperature: "A", treadwear: 400,
+});
+assert.equal(performanceOf("utqg-partial")?.tire_spec?.performance?.eu_label, null);
+assert.equal(performanceOf("stored-unverified")?.tire_spec?.performance, null);
+assert.equal(performanceOf("missing-evidence")?.tire_spec?.performance, null);
+assert.equal(performanceOf("incomplete-eu")?.tire_spec?.performance, null);
+assert.equal(performanceOf("invalid-noise")?.tire_spec?.performance, null);
+assert.deepEqual(performanceOf("not-applicable")?.tire_spec?.performance?.eu_label, {
+  applicability: "not_applicable", wet_grip: null, fuel_efficiency: null, external_noise_db: null, external_noise_class: null,
+});
+assert.deepEqual(performanceOf("not-applicable")?.tire_spec?.performance?.utqg, {
+  applicability: "not_applicable", traction: null, temperature: null, treadwear: null,
+});
+assert.equal(performanceOf("stray-not-applicable")?.tire_spec?.performance, null);
+assert.equal(performanceOf("neither")?.tire_spec?.performance, null);
+assert.equal(performanceOf("unstamped")?.tire_spec?.performance, null);
+assert.equal(performanceOf("unverified-fitment")?.tire_spec, null);
+assert.equal(performanceOf("unverified-fitment")?.tire_spec_verified, false);
+const performanceJson = JSON.stringify(performancePage.body);
+for (const hidden of ["eu_label_evidence", "utqg_sidewall_evidence", "verified_by", "performance_verified_by", "verification_provenance", "cost"]) {
+  assert.equal(performanceJson.includes(hidden), false, hidden);
+}
 const published = JSON.stringify(specified.body);
 for (const hidden of ["verified_by", "performance_verified_by", "eu_label_evidence", "utqg_sidewall_evidence", "verification_provenance", "cost"]) {
   assert.equal(published.includes(hidden), false, hidden);
@@ -391,10 +531,16 @@ assert.equal(retail.includes("CLUB_SCOPE"), false);
 const selects = clubIndex.match(/\.select\("[^"]+"\)/g) ?? [];
 assert.equal(selects.length >= 3, true);
 for (const select of selects) {
-  for (const word of ["*", "cost", "supplier", "notes", "email", "verified_by", "evidence", "provenance"]) {
+  for (const word of ["*", "cost", "supplier", "notes", "email", "verified_by", "provenance"]) {
     assert.equal(select.includes(word), false, select);
   }
 }
+const specSelect = selects.find((select) => select.includes("performance_verification_state"));
+assert.equal(specSelect?.includes("eu_label_evidence"), true);
+assert.equal(specSelect?.includes("utqg_sidewall_evidence"), true);
+assert.equal(specSelect?.includes("performance_verified_at"), true);
+const selectWithoutEvidenceColumns = (specSelect ?? "").split("eu_label_evidence").join("").split("utqg_sidewall_evidence").join("");
+assert.equal(selectWithoutEvidenceColumns.includes("evidence"), false);
 const stockSelect = selects.find((select) => select.includes("quantity"));
 assert.equal(stockSelect?.includes("price"), true);
 assert.equal(stockSelect?.includes("cost"), false);

@@ -4,8 +4,9 @@
  * expected_on is a calendar date, not a timestamp and not a delivery promise.
  * tire_spec is the verified product_tire_specs fitment for that product.
  * An unverified, partial, or incomplete fitment stays null.
- * Performance ratings are included only when their own verification is verified.
- * Evidence images, provenance notes, and employee identities stay internal.
+ * Performance ratings are included when their verification is partial or verified,
+ * a confirmation stamp is stored, and each group meets its own confirmation rules.
+ * Evidence flags stay internal and are never returned.
  * Logistics status has no planned value: its default is `ordered`.
  * commercial_status allows draft or confirmed, and its default is confirmed.
  * confirmed_at is not written by the current path, so neither column proves
@@ -54,10 +55,14 @@ export interface ClubSpecSource {
   noiseDb: number | string | null;
   noiseClass: string | null;
   euApplicability: string | null;
+  /** Internal confirmation gate. Never copied into the club response. */
+  euEvidence: string | null;
   utqgTraction: string | null;
   utqgTemperature: string | null;
   utqgTreadwear: number | string | null;
   utqgApplicability: string | null;
+  /** Internal confirmation gate. Never copied into the club response. */
+  utqgEvidence: string | null;
 }
 
 export interface StockSourceRow {
@@ -94,6 +99,7 @@ export const TIRE_SPEC_CONTRACT = {
   meaning: "verified_product_fitment",
   whenUnverified: "null",
   performanceWhenUnverified: "null",
+  performanceWhenPartial: "resolved_groups_only",
 } as const;
 
 const EU_CLASS = new Set(["A", "B", "C", "D", "E"]);
@@ -193,32 +199,62 @@ export function clubTireSpec(source: ClubSpecSource | null): ClubTireSpec | null
   };
 }
 
-function clubPerformance(source: ClubSpecSource): ClubTirePerformance | null {
-  if (source.performanceState !== "verified") return null;
-  const euApplicability = source.euApplicability === "applicable" || source.euApplicability === "not_applicable"
-    ? source.euApplicability
-    : null;
-  const utqgApplicability = source.utqgApplicability === "applicable" || source.utqgApplicability === "not_applicable"
-    ? source.utqgApplicability
-    : null;
+function stamped(value: string | null): string | null {
+  const text = value?.trim() ?? "";
+  return text ? text : null;
+}
+
+function ratingsEmpty(values: Array<string | number | null | undefined>): boolean {
+  return values.every((value) => value == null || (typeof value === "string" && value.trim() === ""));
+}
+
+function resolvedEu(source: ClubSpecSource): ClubTirePerformance["eu_label"] {
+  if (source.euApplicability === "not_applicable") {
+    if (!ratingsEmpty([source.wetGrip, source.fuel, source.noiseDb, source.noiseClass])) return null;
+    return {
+      applicability: "not_applicable",
+      wet_grip: null,
+      fuel_efficiency: null,
+      external_noise_db: null,
+      external_noise_class: null,
+    };
+  }
+  if (source.euApplicability !== "applicable" || source.euEvidence !== "label") return null;
+  const wet = letter<"A" | "B" | "C" | "D" | "E">(source.wetGrip, EU_CLASS);
+  const fuel = letter<"A" | "B" | "C" | "D" | "E">(source.fuel, EU_CLASS);
   const noise = integerIn(source.noiseDb, 50, 99);
-  const treadwear = integerIn(source.utqgTreadwear, 1, 1000);
+  const noiseClass = letter<"A" | "B" | "C">(source.noiseClass, NOISE_CLASS);
+  if (!wet || !fuel || noise === null || !noiseClass) return null;
   return {
-    verified_at: source.performanceVerifiedAt,
-    eu_label: euApplicability ? {
-      applicability: euApplicability,
-      wet_grip: euApplicability === "applicable" ? letter(source.wetGrip, EU_CLASS) : null,
-      fuel_efficiency: euApplicability === "applicable" ? letter(source.fuel, EU_CLASS) : null,
-      external_noise_db: euApplicability === "applicable" ? noise : null,
-      external_noise_class: euApplicability === "applicable" ? letter(source.noiseClass, NOISE_CLASS) : null,
-    } : null,
-    utqg: utqgApplicability ? {
-      applicability: utqgApplicability,
-      traction: utqgApplicability === "applicable" ? letter(source.utqgTraction, TRACTION) : null,
-      temperature: utqgApplicability === "applicable" ? letter(source.utqgTemperature, TEMPERATURE) : null,
-      treadwear: utqgApplicability === "applicable" ? treadwear : null,
-    } : null,
+    applicability: "applicable",
+    wet_grip: wet,
+    fuel_efficiency: fuel,
+    external_noise_db: noise,
+    external_noise_class: noiseClass,
   };
+}
+
+function resolvedUtqg(source: ClubSpecSource): ClubTirePerformance["utqg"] {
+  if (source.utqgApplicability === "not_applicable") {
+    if (!ratingsEmpty([source.utqgTraction, source.utqgTemperature, source.utqgTreadwear])) return null;
+    return { applicability: "not_applicable", traction: null, temperature: null, treadwear: null };
+  }
+  if (source.utqgApplicability !== "applicable" || source.utqgEvidence !== "sidewall") return null;
+  const traction = letter<"AA" | "A" | "B" | "C">(source.utqgTraction, TRACTION);
+  const temperature = letter<"A" | "B" | "C">(source.utqgTemperature, TEMPERATURE);
+  const treadwear = integerIn(source.utqgTreadwear, 1, 1000);
+  if (!traction || !temperature || treadwear === null) return null;
+  return { applicability: "applicable", traction, temperature, treadwear };
+}
+
+function clubPerformance(source: ClubSpecSource): ClubTirePerformance | null {
+  if (source.performanceState !== "partial" && source.performanceState !== "verified") return null;
+  const verifiedAt = stamped(source.performanceVerifiedAt);
+  if (!verifiedAt) return null;
+  const euLabel = resolvedEu(source);
+  const utqg = resolvedUtqg(source);
+  if (!euLabel && !utqg) return null;
+  return { verified_at: verifiedAt, eu_label: euLabel, utqg };
 }
 
 const RETAIL_PRICE_TEXT = /^(\d{1,8})(?:\.(\d{1,2}))?$/;

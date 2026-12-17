@@ -2,7 +2,8 @@
 // Does not alter the RetailIQ contract. In-stock exposes products.price only:
 // the VAT-inclusive catalog selling price, in ILS, to the agora.
 // No purchase cost, supplier price, margin, evidence image, employee identity, or notes.
-// tire_spec publishes a verified product_tire_specs fitment and verified performance only.
+// tire_spec publishes a verified product_tire_specs fitment.
+// Performance publishes resolved EU and UTQG groups from a partial or verified confirmation.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ClubSourceError, handleClubRequest, type ClubKey } from "./handler.ts";
@@ -83,7 +84,7 @@ Deno.serve(async (req) => {
         if (error) throw new ClubSourceError("stock_unavailable");
         const specs = await admin
           .from("product_tire_specs")
-          .select("product_id, model_name, width_mm, aspect_ratio, rim_inch, construction, load_index, speed_rating, extra_load, run_flat, acoustic_foam, oem_homologation, verification_state, verified_at, updated_at, wet_grip_class, fuel_efficiency_class, external_noise_db, external_noise_class, eu_label_applicability, utqg_traction, utqg_temperature, utqg_treadwear, utqg_applicability, performance_verification_state, performance_verified_at")
+          .select("product_id, model_name, width_mm, aspect_ratio, rim_inch, construction, load_index, speed_rating, extra_load, run_flat, acoustic_foam, oem_homologation, verification_state, verified_at, updated_at, wet_grip_class, fuel_efficiency_class, external_noise_db, external_noise_class, eu_label_applicability, eu_label_evidence, utqg_traction, utqg_temperature, utqg_treadwear, utqg_applicability, utqg_sidewall_evidence, performance_verification_state, performance_verified_at")
           .eq("business_id", businessId);
         if (specs.error) throw new ClubSourceError("stock_unavailable");
         const specByProduct = new Map<string, ClubSpecSource>();
@@ -111,10 +112,12 @@ Deno.serve(async (req) => {
             noiseDb: spec.external_noise_db,
             noiseClass: spec.external_noise_class,
             euApplicability: spec.eu_label_applicability,
+            euEvidence: spec.eu_label_evidence,
             utqgTraction: spec.utqg_traction,
             utqgTemperature: spec.utqg_temperature,
             utqgTreadwear: spec.utqg_treadwear,
             utqgApplicability: spec.utqg_applicability,
+            utqgEvidence: spec.utqg_sidewall_evidence,
           });
         }
         return (data ?? []).map((row) => {

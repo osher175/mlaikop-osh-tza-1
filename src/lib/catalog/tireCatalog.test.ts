@@ -88,6 +88,19 @@ assert.equal(invalidated.columns.load_index_secondary, 98);
 const performance = buildSpecWrite(verified, { ...verified, wetGrip: 'A', euApplicability: 'applicable' });
 assert.equal('verification_state' in performance.columns, false);
 assert.equal(performance.columns.wet_grip_class, 'A');
+const confirmedPerformance = {
+  ...verified,
+  performanceState: 'partial' as const,
+  euApplicability: 'applicable' as const,
+  wetGrip: 'A',
+  fuel: 'C',
+  noiseDb: 67,
+  noiseClass: 'A' as const,
+  euEvidence: 'label' as const,
+};
+const clearedPerformance = buildSpecWrite(confirmedPerformance, { ...confirmedPerformance, wetGrip: 'B' });
+assert.equal(clearedPerformance.columns.performance_verification_state, 'unverified');
+assert.equal('verification_state' in clearedPerformance.columns, false);
 
 const notApplicable = buildSpecWrite(emptySpec(), { ...emptySpec(), euApplicability: 'not_applicable', wetGrip: 'A' });
 assert.equal(notApplicable.columns.wet_grip_class, undefined);
