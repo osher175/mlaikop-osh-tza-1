@@ -29,7 +29,7 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
   return (
     <div dir="rtl" className="v2-root min-h-screen w-full overflow-x-hidden">
       {!isDrawer && (
-        <aside className="fixed right-0 top-0 h-screen z-30 border-l border-v2-border" style={{ width: sidebarWidth }}>
+        <aside className="fixed right-0 top-0 h-screen z-30 border-l border-v2-border v2-safe-top" style={{ width: sidebarWidth }}>
           <SidebarV2 collapsed={!isWide} />
         </aside>
       )}
@@ -37,7 +37,7 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
       <div className="relative flex flex-col min-h-screen min-w-0" style={{ marginRight: sidebarWidth }}>
         <BillingReadOnlyBanner />
         {!dashboardOwnsHeader && (
-        <header className="sticky top-0 z-20 h-[60px] bg-v2-surface border-b border-v2-border flex items-center gap-2 px-4">
+        <header className="sticky top-0 z-20 bg-v2-surface border-b border-v2-border flex items-center gap-2 v2-app-header">
           {isDrawer && !isMobile && (
             <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
               <button
@@ -65,7 +65,12 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
 
         <main
           className="flex-1 w-full min-w-0 overflow-x-hidden"
-          style={{ padding, paddingBottom: isMobile ? `calc(${MOBILE_NAV_HEIGHT + padding}px + env(safe-area-inset-bottom))` : padding }}
+          style={{
+            paddingTop: dashboardOwnsHeader ? `calc(${padding}px + env(safe-area-inset-top))` : padding,
+            paddingBottom: isMobile ? `calc(${MOBILE_NAV_HEIGHT + padding}px + env(safe-area-inset-bottom))` : padding,
+            paddingLeft: `calc(${padding}px + env(safe-area-inset-left))`,
+            paddingRight: `calc(${padding}px + env(safe-area-inset-right))`,
+          }}
         >
           {children}
         </main>

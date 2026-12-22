@@ -80,7 +80,7 @@ export const Auth = () => {
 
       {/* ─── AUTH MODAL OVERLAY ─── */}
       {isAuthOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ animation: 'authOverlayIn 200ms ease-out both' }}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ animation: 'authOverlayIn 200ms ease-out both', paddingTop: 'calc(1rem + env(safe-area-inset-top))', paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))', paddingLeft: 'calc(1rem + env(safe-area-inset-left))', paddingRight: 'calc(1rem + env(safe-area-inset-right))' }}>
           <div className="absolute inset-0" style={{ background: 'rgba(15,23,42,0.4)', backdropFilter: 'blur(6px)' }} onClick={() => setIsAuthOpen(false)} />
           <div
             className="relative w-full max-w-[420px]"

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -6,6 +6,7 @@ import { useUserRole } from '@/hooks/useUserRole';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { buildV2Nav, isNavActive } from './navConfig';
 import { SidebarV2 } from './SidebarV2';
+import { isEditableElement, softwareKeyboardOpen } from '@/lib/v2/mobileKeyboard';
 
 const PRIMARY_KEYS = ['dashboard', 'inventory', 'sales', 'purchasing'];
 
@@ -15,8 +16,31 @@ export const MobileBottomNav: React.FC = () => {
   const { pathname } = useLocation();
   const { permissions } = useUserRole();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const { primary } = buildV2Nav(permissions);
   const items = permissions.isPlatformAdmin ? primary.slice(0, 4) : primary.filter((i) => PRIMARY_KEYS.includes(i.key));
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const update = () => setKeyboardOpen(softwareKeyboardOpen({
+      innerHeight: window.innerHeight,
+      viewportHeight: viewport.height,
+      viewportScale: viewport.scale,
+      editableFocused: isEditableElement(document.activeElement),
+    }));
+    update();
+    viewport.addEventListener('resize', update);
+    window.addEventListener('focusin', update);
+    window.addEventListener('focusout', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      viewport.removeEventListener('resize', update);
+      window.removeEventListener('focusin', update);
+      window.removeEventListener('focusout', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
 
   const cell = 'flex-1 min-w-[44px] min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[12px] font-semibold';
 
@@ -24,7 +48,9 @@ export const MobileBottomNav: React.FC = () => {
     <>
       <nav
         aria-label="ניווט תחתון"
-        className="fixed bottom-0 inset-x-0 z-40 bg-v2-surface border-t border-v2-border v2-safe-bottom"
+        hidden={keyboardOpen}
+        className="fixed bottom-0 z-40 bg-v2-surface border-t border-v2-border v2-safe-bottom"
+        style={{ left: 'env(safe-area-inset-left)', right: 'env(safe-area-inset-right)' }}
       >
         <div className="flex items-stretch" style={{ height: MOBILE_NAV_HEIGHT }}>
           {items.map((item) => {
@@ -59,7 +85,7 @@ export const MobileBottomNav: React.FC = () => {
         </div>
       </nav>
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-        <SheetContent side="bottom" className="v2-root h-[85vh] p-0 rounded-t-v2-panel" dir="rtl">
+        <SheetContent side="bottom" className="v2-root h-[85vh] p-0 rounded-t-v2-panel v2-safe-bottom" dir="rtl">
           <SheetHeader className="sr-only">
             <SheetTitle>כל היעדים</SheetTitle>
           </SheetHeader>

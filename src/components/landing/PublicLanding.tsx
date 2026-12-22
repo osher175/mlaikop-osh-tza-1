@@ -55,7 +55,7 @@ export function PublicLanding({ onSignIn, onSignUp }: LandingProps) {
 
   return (
     <div dir="rtl" className="min-h-screen overflow-x-hidden bg-[#F6F8FB] font-[Heebo] text-[#0B1933]">
-      <header dir="ltr" className="sticky top-0 z-40 flex h-[72px] items-stretch bg-white shadow-[0_10px_28px_rgba(11,25,51,0.05)]">
+      <header dir="ltr" className="sticky top-0 z-40 flex items-stretch bg-white shadow-[0_10px_28px_rgba(11,25,51,0.05)] v2-safe-top" style={{ minHeight: 'calc(72px + env(safe-area-inset-top))' }}>
         <div className="relative flex items-center pl-3 pr-10 sm:pl-6 sm:pr-14">
           <span aria-hidden="true" className="absolute inset-0 bg-[#12C7C1]" style={{ clipPath: 'polygon(0 0, 100% 0, calc(100% - 16px) 100%, 0 100%)' }} />
           <span aria-hidden="true" className="absolute inset-0 bg-[#0B1933]" style={{ clipPath: 'polygon(0 0, calc(100% - 11px) 0, calc(100% - 27px) 100%, 0 100%)' }} />

@@ -49,7 +49,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         <BillingReadOnlyBanner />
         {/* Mobile/Tablet Header with Hamburger Menu */}
         {isSidebarDrawer && (
-          <div className="bg-white border-b border-gray-200 px-3 md:px-4 py-2 md:py-3 flex items-center justify-between sticky top-0 z-40 w-full">
+          <div className="bg-white border-b border-gray-200 px-3 md:px-4 py-2 md:py-3 flex items-center justify-between sticky top-0 z-40 w-full v2-safe-top">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <Drawer open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
                 <DrawerTrigger asChild>
@@ -82,7 +82,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         <div className="flex min-h-screen w-full">
           {/* Fixed Sidebar for >=1024px (lg) */}
           {!isSidebarDrawer && (
-            <div className="w-64 fixed right-0 top-0 h-screen z-30 border-l border-gray-200 bg-white">
+            <div className="w-64 fixed right-0 top-0 h-screen z-30 border-l border-gray-200 bg-white v2-safe-top">
               <Sidebar />
             </div>
           )}
@@ -95,14 +95,21 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
           >
             {/* Desktop Header */}
             {!isSidebarDrawer && (
-              <div className="sticky top-0 z-20 bg-white border-b border-gray-200 w-full">
+              <div className="sticky top-0 z-20 bg-white border-b border-gray-200 w-full v2-safe-top">
                 <Header />
               </div>
             )}
 
             {/* Main Content - Scrollable */}
             <main className="flex-1 overflow-y-auto w-full">
-              <div className={`${isMobile ? 'p-3' : isSidebarDrawer ? 'p-5 md:p-6' : 'p-4 md:p-6 lg:p-8'} min-h-full w-full max-w-full overflow-x-hidden`}>
+              <div
+                className={`${isMobile ? 'p-3' : isSidebarDrawer ? 'p-5 md:p-6' : 'p-4 md:p-6 lg:p-8'} min-h-full w-full max-w-full overflow-x-hidden`}
+                style={isSidebarDrawer ? {
+                  paddingBottom: `calc(${isMobile ? 0.75 : 1.5}rem + env(safe-area-inset-bottom))`,
+                  paddingLeft: `calc(${isMobile ? 0.75 : 1.25}rem + env(safe-area-inset-left))`,
+                  paddingRight: `calc(${isMobile ? 0.75 : 1.25}rem + env(safe-area-inset-right))`,
+                } : undefined}
+              >
                 {children}
               </div>
             </main>
