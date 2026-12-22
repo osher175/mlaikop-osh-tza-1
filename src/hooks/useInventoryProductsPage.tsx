@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from './useBusinessAccess';
 import { useAuth } from './useAuth';
 import type { Database } from '@/integrations/supabase/types';
+import { canKeepPlaceholder, inventoryRpcSearchPlan, searchIdentity } from '@/lib/v2/inventorySearch';
 
 export type InventoryProduct = Database['public']['Tables']['products']['Row'] & {
   product_categories?: { name: string } | null;
@@ -22,20 +23,33 @@ interface PageResult {
 // the export request that fails while the visible page keeps working.
 const EXPORT_BATCH = 20;
 
-export const fetchInventoryPage = async (
+const fetchInventoryRpc = async (
   businessId: string,
   search: string,
   stockFilter: StockFilter,
   limit: number,
-  offset: number
+  offset: number,
+  signal?: AbortSignal,
 ): Promise<PageResult> => {
-  const { data, error } = await supabase.rpc('inventory_products_page', {
-    p_business_id: businessId,
-    p_search: search || null,
-    p_stock_filter: stockFilter,
-    p_limit: limit,
-    p_offset: offset,
-  });
+  const plan = inventoryRpcSearchPlan(search);
+  let request = plan.mode === 'equivalent'
+    ? supabase.rpc('inventory_products_page', {
+      p_business_id: businessId,
+      p_search: plan.search,
+      p_stock_filter: stockFilter,
+      p_limit: limit,
+      p_offset: offset,
+      p_search_terms: plan.terms,
+    })
+    : supabase.rpc('inventory_products_page', {
+      p_business_id: businessId,
+      p_search: plan.search || null,
+      p_stock_filter: stockFilter,
+      p_limit: limit,
+      p_offset: offset,
+    });
+  if (signal) request = request.abortSignal(signal);
+  const { data, error } = await request;
 
   if (error) throw error;
 
@@ -45,6 +59,15 @@ export const fetchInventoryPage = async (
     total: Number(payload.total ?? 0),
   };
 };
+
+export const fetchInventoryPage = async (
+  businessId: string,
+  search: string,
+  stockFilter: StockFilter,
+  limit: number,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<PageResult> => fetchInventoryRpc(businessId, search, stockFilter, limit, offset, signal);
 
 /**
  * Phase A5.1 — bounded, server-side paginated product list.
@@ -61,16 +84,24 @@ export const useInventoryProductsPage = (
   const { businessContext } = useBusinessAccess();
   const businessId = businessContext?.business_id;
 
+  const searchKey = searchIdentity(search);
   const query = useQuery({
-    queryKey: ['inventory-products-page', businessId, search, stockFilter, page, pageSize],
-    queryFn: async () => {
+    queryKey: ['inventory-products-page', businessId, searchKey, stockFilter, page, pageSize],
+    queryFn: async ({ signal }) => {
       if (!businessId) return { items: [], total: 0 } as PageResult;
-      return fetchInventoryPage(businessId, search, stockFilter, pageSize, (page - 1) * pageSize);
+      return fetchInventoryPage(businessId, search.trim(), stockFilter, pageSize, (page - 1) * pageSize, signal);
     },
     enabled: !!user?.id && !!businessId,
     staleTime: 60 * 1000,
     gcTime: 5 * 60 * 1000,
-    placeholderData: (prev) => prev,
+    placeholderData: (previousData, previousQuery) => {
+      const previousKey = previousQuery?.queryKey;
+      if (!previousKey) return undefined;
+      return canKeepPlaceholder(
+        { search: String(previousKey[2] ?? ''), stockFilter: String(previousKey[3] ?? ''), pageSize: Number(previousKey[5] ?? 0) },
+        { search: searchKey, stockFilter, pageSize },
+      ) ? previousData : undefined;
+    },
     refetchOnWindowFocus: false,
   });
 
@@ -79,6 +110,7 @@ export const useInventoryProductsPage = (
     total: query.data?.total ?? 0,
     isLoading: query.isLoading,
     isFetching: query.isFetching,
+    isPlaceholderData: query.isPlaceholderData,
     error: query.error,
     refetch: query.refetch,
   };

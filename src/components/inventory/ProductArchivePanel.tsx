@@ -7,6 +7,7 @@ import { v2Button } from '@/components/v2/Controls';
 import { Bidi } from '@/components/v2/Display';
 import { EmptyState, ErrorState, LoadingSkeleton } from '@/components/v2/States';
 import { archiveMigrationPending } from '@/lib/v2/archivedProduct';
+import { isAbortError, sanitizeSearchTerm, searchIdentity, tireSizeSearchTerms } from '@/lib/v2/inventorySearch';
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -33,18 +34,20 @@ const dateLabel = (value: string | null) => {
 export const ProductArchivePanel: React.FC<{
   businessId: string;
   search: string;
+  pending?: boolean;
   canWrite: boolean;
   variant?: 'v2' | 'legacy';
-}> = ({ businessId, search, canWrite, variant = 'v2' }) => {
+}> = ({ businessId, search, pending = false, canWrite, variant = 'v2' }) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ArchivedProduct | null>(null);
-  const term = search.replace(/[%_,]/g, '').trim();
+  const term = sanitizeSearchTerm(search);
+  const terms = tireSizeSearchTerms(search).map(sanitizeSearchTerm).filter(Boolean);
 
   const archived = useQuery({
-    queryKey: ['product-archive', businessId, term],
-    queryFn: async () => {
+    queryKey: ['product-archive', businessId, searchIdentity(search)],
+    queryFn: async ({ signal }) => {
       let query = supabase
         .from('products')
         .select('id, name, barcode, brand_id, archived_at, archive_reason, quantity')
@@ -52,7 +55,8 @@ export const ProductArchivePanel: React.FC<{
         .not('archived_at', 'is', null)
         .order('archived_at', { ascending: false })
         .limit(50);
-      if (term) query = query.or(`name.ilike.%${term}%,barcode.ilike.%${term}%`);
+      if (terms.length) query = query.or(terms.flatMap((value) => [`name.ilike.%${value}%`, `barcode.ilike.%${value}%`]).join(','));
+      if (signal) query = query.abortSignal(signal);
       const { data, error } = await query;
       if (error) throw error;
       return (data ?? []) as ArchivedProduct[];
@@ -97,7 +101,7 @@ export const ProductArchivePanel: React.FC<{
 
   return (
     <section className={shell} aria-label="ארכיון מוצרים">
-      {archived.isLoading ? <LoadingSkeleton variant="panel" /> : archiveMigrationPending(archived.error) ? (
+      {pending || archived.isLoading || isAbortError(archived.error) ? <LoadingSkeleton variant="panel" /> : archiveMigrationPending(archived.error) ? (
         <ErrorState
           title="ארכיון המוצרים עדיין לא זמין"
           description="עדכון מסד הנתונים שמוסיף את הארכיון עדיין לא הוחל. זו אינה רשימה ריקה. המלאי הפעיל נשאר זמין."

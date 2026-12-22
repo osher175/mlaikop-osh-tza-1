@@ -28,7 +28,7 @@ export const SearchInput: React.FC<{
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="w-full h-12 md:h-11 rounded-v2-control border border-v2-border bg-v2-surface pr-10 pl-10 text-sm focus:outline-none focus:ring-2 focus:ring-v2-primary"
+        className="w-full h-12 md:h-11 rounded-v2-control border border-v2-border bg-v2-surface pr-10 pl-10 text-base md:text-sm focus:outline-none focus:ring-2 focus:ring-v2-primary"
       />
       {value && (
         <button type="button" aria-label="ניקוי חיפוש" onClick={() => { onChange(''); ref.current?.focus(); }}

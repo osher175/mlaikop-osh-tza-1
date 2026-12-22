@@ -9,6 +9,7 @@ import {
   type SpecDraft,
 } from '@/lib/catalog/tireCatalog';
 import type { InventoryProduct, StockFilter } from '@/hooks/useInventoryProductsPage';
+import { productMatchesSearch, searchIdentity } from '@/lib/v2/inventorySearch';
 
 const summaryDraft = (row: Awaited<ReturnType<typeof listBusinessSpecs>>[number]): SpecDraft => ({
   ...emptySpec(),
@@ -49,27 +50,27 @@ export const useCatalogCompletion = (
   });
 
   const pageQuery = useQuery({
-    queryKey: ['catalog-completion-page', businessId, specs.data, search, stock, page, pageSize],
+    queryKey: ['catalog-completion-page', businessId, specs.data, searchIdentity(search), stock, page, pageSize],
     enabled: filter !== 'none' && !!businessId && !!specs.data,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const ids = specs.data ?? [];
       if (ids.length === 0) return { items: [] as InventoryProduct[], total: 0 };
       const rows: InventoryProduct[] = [];
       for (let index = 0; index < ids.length; index += 100) {
-        const { data, error } = await supabase
+        let request = supabase
           .from('products')
           .select('*, product_categories(name), product_thresholds(low_stock_threshold)')
           .eq('business_id', businessId!)
           .is('archived_at', null)
           .in('id', ids.slice(index, index + 100));
+        if (signal) request = request.abortSignal(signal);
+        const { data, error } = await request;
         if (error) throw error;
         rows.push(...((data ?? []) as InventoryProduct[]));
       }
-      const needle = search.trim().toLowerCase();
       const matched = rows.filter((product) => {
         const threshold = product.product_thresholds?.low_stock_threshold ?? 5;
-        const text = !needle || [product.name, product.barcode, product.location].some((value) => (value ?? '').toLowerCase().includes(needle));
-        return text && stockMatches(product.quantity, threshold, stock);
+        return productMatchesSearch(product, search) && stockMatches(product.quantity, threshold, stock);
       }).sort((left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? '') || right.id.localeCompare(left.id));
       const start = (page - 1) * pageSize;
       return { items: matched.slice(start, start + pageSize), total: matched.length };
@@ -82,6 +83,7 @@ export const useCatalogCompletion = (
     total: pageQuery.data?.total ?? 0,
     isLoading: specs.isLoading || pageQuery.isLoading,
     isFetching: specs.isFetching || pageQuery.isFetching,
+    error: specs.error ?? pageQuery.error,
     refetch: async () => {
       await specs.refetch();
       await pageQuery.refetch();

@@ -21,6 +21,7 @@ import type { CatalogFilter } from '@/lib/catalog/tireCatalog';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '@/hooks/use-debounce';
+import { SEARCH_DEBOUNCE_MS, searchInputPending } from '@/lib/v2/inventorySearch';
 import type { Database } from '@/integrations/supabase/types';
 
 // Use the database type directly - this matches what useProducts returns
@@ -44,7 +45,8 @@ const LegacyInventory: React.FC = () => {
   const navigate = useNavigate();
 
   // Keep typing instant while the server-side query runs debounced
-  const debouncedSearchTerm = useDebounce(searchTerm, 300);
+  const debouncedSearchTerm = useDebounce(searchTerm, SEARCH_DEBOUNCE_MS);
+  const searchPending = searchInputPending(searchTerm, debouncedSearchTerm);
 
   const { businessContext, isLoading: businessLoading } = useBusinessAccess();
 
@@ -188,12 +190,13 @@ const LegacyInventory: React.FC = () => {
           <ProductArchivePanel
             businessId={businessContext.business_id}
             search={debouncedSearchTerm}
+            pending={searchPending}
             canWrite={businessContext.user_role !== 'viewer'}
             variant="legacy"
           />
         ) : (
         <>
-        {specFilter !== 'none' && completion.isLoading ? (
+        {searchPending || (specFilter !== 'none' && completion.isLoading) || (specFilter === 'none' && productsLoading) ? (
           <div className="flex justify-center py-12"><Loader2 className="h-8 w-8 animate-spin" /></div>
         ) : (
         <>
