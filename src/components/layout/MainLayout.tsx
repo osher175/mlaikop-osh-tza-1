@@ -1,7 +1,7 @@
 // CODE FREEZE: Subscription lock and payment flow are stable.
 // Do not modify without explicit approval. See CODE_FREEZE_SUBSCRIPTION.md
 
-import React, { useState, createContext, useContext } from 'react';
+import React, { useRef, useState, createContext, useContext } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useIsMobile, useIsSidebarDrawer } from '@/hooks/use-mobile';
@@ -12,6 +12,7 @@ import { BusinessDiagnosticPanel } from '@/components/dev/BusinessDiagnosticPane
 import { BillingReadOnlyBanner } from '@/components/billing/BillingReadOnlyBanner';
 import mlaikoLogo from '@/assets/mlaiko-logo-full.png';
 import { useV2UiEnabled } from '@/lib/v2/uiFlag';
+import { useNativeAppShell, useShellScrollRestoration } from '@/lib/v2/nativeAppShell';
 import { AppShellV2 } from '@/components/v2/AppShellV2';
 
 interface MainLayoutProps {
@@ -29,6 +30,10 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
   const isSidebarDrawer = useIsSidebarDrawer();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const v2Enabled = useV2UiEnabled();
+  const mainRef = useRef<HTMLElement>(null);
+  const ownsLegacyShell = !alreadyMounted && !v2Enabled;
+  useNativeAppShell(ownsLegacyShell && isSidebarDrawer);
+  useShellScrollRestoration(ownsLegacyShell && isSidebarDrawer, mainRef);
 
   if (alreadyMounted) {
     return <>{children}</>;
@@ -45,11 +50,11 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
   return (
     <MainLayoutMountedContext.Provider value={true}>
-      <div className="min-h-screen bg-gray-50 w-full overflow-x-hidden">
+      <div className={isSidebarDrawer ? 'v2-app-shell bg-gray-50 w-full' : 'min-h-screen bg-gray-50 w-full overflow-x-hidden'}>
         <BillingReadOnlyBanner />
         {/* Mobile/Tablet Header with Hamburger Menu */}
         {isSidebarDrawer && (
-          <div className="bg-white border-b border-gray-200 px-3 md:px-4 py-2 md:py-3 flex items-center justify-between sticky top-0 z-40 w-full v2-safe-top">
+          <div className="bg-white border-b border-gray-200 px-3 md:px-4 py-2 md:py-3 flex items-center justify-between v2-app-header-locked z-40 w-full v2-safe-top">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <Drawer open={isDrawerOpen} onOpenChange={setIsDrawerOpen}>
                 <DrawerTrigger asChild>
@@ -79,7 +84,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
         )}
 
         {/* Main Layout Container */}
-        <div className="flex min-h-screen w-full">
+        <div className={isSidebarDrawer ? 'v2-app-column flex w-full' : 'flex min-h-screen w-full'}>
           {/* Fixed Sidebar for >=1024px (lg) */}
           {!isSidebarDrawer && (
             <div className="w-64 fixed right-0 top-0 h-screen z-30 border-l border-gray-200 bg-white v2-safe-top">
@@ -89,7 +94,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
 
           {/* Main Content Area */}
           <div
-            className={`flex-1 flex flex-col min-h-screen w-full min-w-0 ${
+            className={`${isSidebarDrawer ? 'v2-app-column' : 'flex-1 flex flex-col min-h-screen'} w-full min-w-0 ${
               !isSidebarDrawer ? 'mr-64' : ''
             }`}
           >
@@ -101,7 +106,7 @@ export const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
             )}
 
             {/* Main Content - Scrollable */}
-            <main className="flex-1 overflow-y-auto w-full">
+            <main ref={mainRef} className={isSidebarDrawer ? 'v2-app-main w-full' : 'flex-1 overflow-y-auto w-full'}>
               <div
                 className={`${isMobile ? 'p-3' : isSidebarDrawer ? 'p-5 md:p-6' : 'p-4 md:p-6 lg:p-8'} min-h-full w-full max-w-full overflow-x-hidden`}
                 style={isSidebarDrawer ? {
