@@ -8,9 +8,9 @@ const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8
 const search = readFileSync(new URL('./inventorySearch.ts', import.meta.url), 'utf8');
 const pageHook = readFileSync(new URL('../../hooks/useInventoryProductsPage.tsx', import.meta.url), 'utf8');
 
-assert.equal(html.includes('width=device-width, initial-scale=1.0, viewport-fit=cover'), true);
-assert.equal(html.includes('maximum-scale'), false);
-assert.equal(html.includes('user-scalable=no'), false);
+assert.equal(html.includes('width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover'), true);
+assert.equal(html.includes('maximum-scale=1.0'), true);
+assert.equal(html.includes('user-scalable=no'), true);
 assert.equal(css.includes('text-size-adjust: 100%'), true);
 assert.equal(css.includes('touch-action: manipulation'), true);
 assert.equal(css.includes('font-size: 16px !important'), true);

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { BillingReadOnlyBanner } from '@/components/billing/BillingReadOnlyBanner';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { useIsMobile, useIsSidebarDrawer } from '@/hooks/use-mobile';
+import { useNativeAppShell, useShellScrollRestoration } from '@/lib/v2/nativeAppShell';
 import { useMediaQuery } from './useMediaQuery';
 import { SidebarV2 } from './SidebarV2';
 import { MobileBottomNav, MOBILE_NAV_HEIGHT } from './MobileBottomNav';
@@ -20,24 +21,30 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
   const isDrawer = useIsSidebarDrawer();
   const isWide = useMediaQuery('(min-width: 1440px)');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   // On the wide dashboard the page title row owns the single user-control cluster.
   const dashboardOwnsHeader = pathname === '/dashboard' && !isDrawer;
+  useNativeAppShell(isDrawer);
+  useShellScrollRestoration(isDrawer, mainRef);
 
   const sidebarWidth = isDrawer ? 0 : isWide ? 232 : 76;
   const padding = isMobile ? 16 : isWide ? 24 : 20;
 
   return (
-    <div dir="rtl" className="v2-root min-h-screen w-full overflow-x-hidden">
+    <div dir="rtl" className={isDrawer ? 'v2-root v2-app-shell w-full' : 'v2-root min-h-screen w-full overflow-x-hidden'}>
       {!isDrawer && (
         <aside className="fixed right-0 top-0 h-screen z-30 border-l border-v2-border v2-safe-top" style={{ width: sidebarWidth }}>
           <SidebarV2 collapsed={!isWide} />
         </aside>
       )}
 
-      <div className="relative flex flex-col min-h-screen min-w-0" style={{ marginRight: sidebarWidth }}>
+      <div
+        className={isDrawer ? 'v2-app-column relative min-w-0' : 'relative flex flex-col min-h-screen min-w-0'}
+        style={{ marginRight: sidebarWidth }}
+      >
         <BillingReadOnlyBanner />
         {!dashboardOwnsHeader && (
-        <header className="sticky top-0 z-20 bg-v2-surface border-b border-v2-border flex items-center gap-2 v2-app-header">
+        <header className={`bg-v2-surface border-b border-v2-border flex items-center gap-2 v2-app-header ${isDrawer ? 'v2-app-header-locked' : 'sticky top-0 z-20'}`}>
           {isDrawer && !isMobile && (
             <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
               <button
@@ -64,10 +71,11 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
         )}
 
         <main
-          className="flex-1 w-full min-w-0 overflow-x-hidden"
+          ref={mainRef}
+          className={isDrawer ? 'v2-app-main w-full min-w-0' : 'flex-1 w-full min-w-0 overflow-x-hidden'}
           style={{
             paddingTop: dashboardOwnsHeader ? `calc(${padding}px + env(safe-area-inset-top))` : padding,
-            paddingBottom: isMobile ? `calc(${MOBILE_NAV_HEIGHT + padding}px + env(safe-area-inset-bottom))` : padding,
+            paddingBottom: isMobile && !isDrawer ? `calc(${MOBILE_NAV_HEIGHT + padding}px + env(safe-area-inset-bottom))` : padding,
             paddingLeft: `calc(${padding}px + env(safe-area-inset-left))`,
             paddingRight: `calc(${padding}px + env(safe-area-inset-right))`,
           }}
@@ -76,7 +84,7 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
         </main>
       </div>
 
-      {isMobile && <MobileBottomNav />}
+      {isMobile && <MobileBottomNav docked={isDrawer} />}
     </div>
   );
 };

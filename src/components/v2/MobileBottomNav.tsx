@@ -12,7 +12,7 @@ const PRIMARY_KEYS = ['dashboard', 'inventory', 'sales', 'purchasing'];
 
 export const MOBILE_NAV_HEIGHT = 64;
 
-export const MobileBottomNav: React.FC = () => {
+export const MobileBottomNav: React.FC<{ docked?: boolean }> = ({ docked = false }) => {
   const { pathname } = useLocation();
   const { permissions } = useUserRole();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -49,8 +49,10 @@ export const MobileBottomNav: React.FC = () => {
       <nav
         aria-label="ניווט תחתון"
         hidden={keyboardOpen}
-        className="fixed bottom-0 z-40 bg-v2-surface border-t border-v2-border v2-safe-bottom"
-        style={{ left: 'env(safe-area-inset-left)', right: 'env(safe-area-inset-right)' }}
+        className={docked
+          ? 'v2-bottom-nav-locked z-40 bg-v2-surface border-t border-v2-border v2-safe-bottom'
+          : 'fixed bottom-0 z-40 bg-v2-surface border-t border-v2-border v2-safe-bottom'}
+        style={docked ? undefined : { left: 'env(safe-area-inset-left)', right: 'env(safe-area-inset-right)' }}
       >
         <div className="flex items-stretch" style={{ height: MOBILE_NAV_HEIGHT }}>
           {items.map((item) => {
