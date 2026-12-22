@@ -5559,16 +5559,28 @@ export type Database = {
         }
         Returns: Json
       }
-      inventory_products_page: {
-        Args: {
-          p_business_id: string
-          p_limit?: number
-          p_offset?: number
-          p_search?: string
-          p_stock_filter?: string
-        }
-        Returns: Json
-      }
+      inventory_products_page:
+        | {
+            Args: {
+              p_business_id: string
+              p_limit?: number
+              p_offset?: number
+              p_search?: string
+              p_stock_filter?: string
+            }
+            Returns: Json
+          }
+        | {
+            Args: {
+              p_business_id: string
+              p_limit: number
+              p_offset: number
+              p_search: string
+              p_search_terms: string[]
+              p_stock_filter: string
+            }
+            Returns: Json
+          }
       inventory_stock_counts: { Args: { p_business_id: string }; Returns: Json }
       is_active_business_actor: {
         Args: { _business_id: string; _user_id?: string }

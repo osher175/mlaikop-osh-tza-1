@@ -20,6 +20,7 @@ import { EditProductDialog } from '@/components/inventory/EditProductDialog';
 import { ProductArchivePanel } from '@/components/inventory/ProductArchivePanel';
 import { ProductImageViewer } from '@/components/inventory/ProductImageViewer';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
+import { SEARCH_DEBOUNCE_MS, isAbortError, sanitizeSearchTerm, searchIdentity, searchInputPending, tireSizeSearchTerms } from '@/lib/v2/inventorySearch';
 import { Bidi, CurrencyValue, StatusBadge } from '@/components/v2/Display';
 import { EmptyState, ErrorState, LoadingSkeleton } from '@/components/v2/States';
 
@@ -79,7 +80,8 @@ export const InventoryV2: React.FC = () => {
   const specFilter: CatalogFilter = isSpec(params.get('spec')) ? params.get('spec') as CatalogFilter : 'none';
   const availableOnly = params.get('available') === '1';
   const page = Math.max(1, Number(params.get('page')) || 1);
-  const debounced = useDebounce(search, 300);
+  const debounced = useDebounce(search, SEARCH_DEBOUNCE_MS);
+  const searchPending = searchInputPending(search, debounced);
   const businessId = businessContext?.business_id ?? null;
   const canEdit = !!permissions.canEditProducts;
   const hideOutOfStock = availableOnly && stockFilter === 'all';
@@ -96,16 +98,20 @@ export const InventoryV2: React.FC = () => {
 
   const listed = useInventoryProductsPage(debounced, hideOutOfStock ? 'all' : stockFilter, page, PAGE_SIZE);
   const available = useQuery({
-    queryKey: ['v2-inventory-available', businessId, debounced, page],
+    queryKey: ['v2-inventory-available', businessId, searchIdentity(debounced), page],
     enabled: !!businessId && hideOutOfStock,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const load = async (excludeArchived: boolean) => {
         let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).gt('quantity', 0);
         if (excludeArchived) query = query.is('archived_at', null);
-        const term = debounced.replace(/[%_,]/g, '').trim();
-        if (term) query = query.or(`name.ilike.%${term}%,barcode.ilike.%${term}%,location.ilike.%${term}%`);
+        const terms = tireSizeSearchTerms(debounced).map(sanitizeSearchTerm).filter(Boolean);
+        if (terms.length) {
+          query = query.or(terms.flatMap((term) => [`name.ilike.%${term}%`, `barcode.ilike.%${term}%`, `location.ilike.%${term}%`]).join(','));
+        }
         const from = (page - 1) * PAGE_SIZE;
-        return query.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+        let request = query.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+        if (signal) request = request.abortSignal(signal);
+        return request;
       };
       let result = await load(true);
       if (result.error && archiveMigrationPending(result.error)) result = await load(false);
@@ -130,7 +136,9 @@ export const InventoryV2: React.FC = () => {
   const total = specActive ? completion.total : hideOutOfStock ? (available.data?.total ?? 0) : listed.total;
   const isLoading = specActive ? completion.isLoading : hideOutOfStock ? available.isLoading : listed.isLoading;
   const isFetching = specActive ? completion.isFetching : hideOutOfStock ? available.isFetching : listed.isFetching;
-  const error = hideOutOfStock ? available.error : listed.error;
+  const rawError = specActive ? completion.error : hideOutOfStock ? available.error : listed.error;
+  const error = isAbortError(rawError) ? null : rawError;
+  const resultsPending = searchPending || isLoading || isAbortError(rawError);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const statusCounts = counts.inStock + counts.lowStock + counts.outOfStock;
 
@@ -230,10 +238,10 @@ export const InventoryV2: React.FC = () => {
           <button type="button" role="tab" aria-selected={catalog === 'archive'} className={catalog === 'archive' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: 'archive', page: null })}>ארכיון</button>
         </div>
         <SearchInput value={search} onChange={(value) => update({ q: value || null, page: null })} label={catalog === 'archive' ? 'חיפוש בארכיון' : 'חיפוש מלאי'} placeholder={catalog === 'archive' ? 'חיפוש לפי שם או ברקוד' : 'חיפוש לפי שם, מידה בתוך השם, מותג בתוך השם, ברקוד או מיקום'} />
-        {catalog === 'active' && <div className="flex flex-wrap items-center gap-3">
-          <label className="text-sm font-semibold text-v2-navy">
+        {catalog === 'active' && <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <label className="text-sm font-semibold text-v2-navy max-w-full min-w-0">
             סטטוס מלאי
-            <select className="mr-2 h-11 rounded-v2-control border border-v2-border bg-v2-surface px-3" value={stockFilter} onChange={(event) => update({ stock: event.target.value === 'all' ? null : event.target.value, page: null })}>
+            <select className="mr-2 h-11 max-w-full min-w-0 rounded-v2-control border border-v2-border bg-v2-surface px-3 text-base md:text-sm" value={stockFilter} onChange={(event) => update({ stock: event.target.value === 'all' ? null : event.target.value, page: null })}>
               <option value="all">כל הסטטוסים</option>
               <option value="inStock">במלאי</option>
               <option value="lowStock">מלאי נמוך</option>
@@ -249,9 +257,9 @@ export const InventoryV2: React.FC = () => {
             />
             הצג רק מוצרים זמינים
           </label>
-          <label className="text-sm font-semibold text-v2-navy">
+          <label className="text-sm font-semibold text-v2-navy max-w-full min-w-0">
             השלמת מפרט צמיג
-            <select className="mr-2 h-11 rounded-v2-control border border-v2-border bg-v2-surface px-3" value={specFilter} onChange={(event) => update({ spec: event.target.value === 'none' ? null : event.target.value, page: null })}>
+            <select className="mr-2 h-11 max-w-full min-w-0 rounded-v2-control border border-v2-border bg-v2-surface px-3 text-base md:text-sm" value={specFilter} onChange={(event) => update({ spec: event.target.value === 'none' ? null : event.target.value, page: null })}>
               <option value="none">כל המוצרים</option>
               <option value="missing_technical">מפרט טכני חסר</option>
               <option value="technical_unverified">מפרט טכני לא מאומת</option>
@@ -266,13 +274,13 @@ export const InventoryV2: React.FC = () => {
       </div>
 
       {catalog === 'archive' && businessId ? (
-        <ProductArchivePanel businessId={businessId} search={debounced} canWrite={canEdit} />
+        <ProductArchivePanel businessId={businessId} search={debounced} pending={searchPending} canWrite={canEdit} />
       ) : null}
-      {catalog === 'active' && <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden">
-        {isLoading ? <LoadingSkeleton variant="panel" /> : error ? <ErrorState onRetry={() => { void listed.refetch(); void available.refetch(); }} /> : products.length === 0 ? (
+      {catalog === 'active' && <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden max-w-full min-w-0">
+        {resultsPending ? <LoadingSkeleton variant="panel" /> : error ? <ErrorState onRetry={() => { void listed.refetch(); void available.refetch(); void completion.refetch(); }} /> : products.length === 0 ? (
           <EmptyState title="לא נמצאו מוצרים" description="נסו חיפוש אחר או סטטוס מלאי אחר." />
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto max-w-full min-w-0">
             <table className="w-full min-w-[920px] text-sm">
               <thead className="bg-v2-table-head text-v2-muted">
                 <tr>
@@ -318,7 +326,7 @@ export const InventoryV2: React.FC = () => {
           </div>
         )}
         <div className="flex items-center justify-between gap-2 px-3 py-2 border-t border-v2-border text-sm">
-          <span>{isFetching ? 'מרענן…' : `${num0.format(total)} מוצרים`}</span>
+          <span>{resultsPending || isFetching ? 'מרענן…' : `${num0.format(total)} מוצרים`}</span>
           <div className="flex items-center gap-2">
             <button type="button" className={v2Button.secondary} disabled={page <= 1} onClick={() => update({ page: page <= 2 ? null : String(page - 1) })}>הקודם</button>
             <span>{page} / {pages}</span>

@@ -4,9 +4,12 @@ const MOBILE_BREAKPOINT = 768
 const TABLET_BREAKPOINT = 1024
 
 function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = React.useState<boolean>(false)
+  const [matches, setMatches] = React.useState<boolean>(
+    () => typeof window !== "undefined" && window.matchMedia(query).matches
+  )
 
   React.useEffect(() => {
+    if (typeof window === "undefined") return
     const mql = window.matchMedia(query)
     const onChange = (e: MediaQueryListEvent) => setMatches(e.matches)
     mql.addEventListener("change", onChange)

@@ -22,6 +22,7 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { Button } from '@/components/ui/button';
 import { sizeFromName } from '@/components/v2/inventory/InventoryV2';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
+import { SEARCH_DEBOUNCE_MS, isAbortError, salesSearchView } from '@/lib/v2/inventorySearch';
 import { Bidi, CurrencyValue } from '@/components/v2/Display';
 
 const ils = new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 2 });
@@ -64,7 +65,7 @@ export const QuickSaleV2: React.FC = () => {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [salespersonNotice, setSalespersonNotice] = useState<string | null>(null);
   const searchRef = useRef<HTMLDivElement>(null);
-  const debounced = useDebounce(search, 300);
+  const debounced = useDebounce(search, SEARCH_DEBOUNCE_MS);
   const results = useInventoryProductsPage(debounced.trim(), 'all', 1, 8);
   const inventoryQuery = (() => { try { return sessionStorage.getItem(INVENTORY_QUERY) ?? ''; } catch { return ''; } })();
 
@@ -107,7 +108,13 @@ export const QuickSaleV2: React.FC = () => {
   };
   const activeEmployees = employees.employees.filter((employee) => employee.is_active);
   const axleOf = mode === 'single' ? 'single' : axle;
-  const showResults = debounced.trim().length > 0;
+  const searchView = salesSearchView({
+    raw: search,
+    debounced,
+    pending: results.isLoading || results.isFetching || isAbortError(results.error),
+    failed: Boolean(results.error) && !isAbortError(results.error),
+    resultCount: results.products.length,
+  });
 
   return (
     <div dir="rtl" className="font-[Heebo] text-v2-text min-w-0 pb-24 md:pb-0">
@@ -176,15 +183,23 @@ export const QuickSaleV2: React.FC = () => {
             </div>
           )}
 
-          <div ref={searchRef} className="rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-3">
-            <div className="flex flex-wrap items-center gap-2 mb-2">
-              <div className="flex-1 min-w-[200px]"><SearchInput value={search} onChange={setSearch} label="חיפוש מוצר למכירה" placeholder="שם, מידה, ברקוד או מיקום" /></div>
+          <div ref={searchRef} className="rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-3 max-w-full min-w-0">
+            <div className="flex flex-wrap items-center gap-2 mb-2 min-w-0">
+              <div className="flex-1 min-w-0"><SearchInput value={search} onChange={setSearch} label="חיפוש מוצר למכירה" placeholder="שם, מידה, ברקוד או מיקום" /></div>
               <label className="text-sm font-semibold">כמות
-                <input type="number" min={1} className="mr-2 h-12 w-20 rounded-v2-control border border-v2-border px-2" value={pendingQty} onChange={(event) => setPendingQty(Math.max(1, Math.floor(Number(event.target.value) || 1)))} />
+                <input type="number" min={1} className="mr-2 h-12 w-20 rounded-v2-control border border-v2-border px-2 text-base md:text-sm" value={pendingQty} onChange={(event) => setPendingQty(Math.max(1, Math.floor(Number(event.target.value) || 1)))} />
               </label>
             </div>
-            {!showResults && <p className="text-sm text-v2-muted px-1 py-2">חפשו צמיג כדי להוסיף אותו. הקטלוג המלא לא מוצג כאן.</p>}
-            {showResults && (
+            {searchView === 'prompt' && <p className="text-sm text-v2-muted px-1 py-2">חפשו צמיג כדי להוסיף אותו. הקטלוג המלא לא מוצג כאן.</p>}
+            {searchView === 'pending' && <p className="text-sm text-v2-muted px-1 py-2">מחפש…</p>}
+            {searchView === 'error' && (
+              <div className="flex items-center justify-between gap-2 px-1 py-2">
+                <p className="text-sm text-v2-red">החיפוש נכשל. נסו שוב.</p>
+                <button type="button" className={v2Button.secondary} onClick={() => { void results.refetch(); }}>נסו שוב</button>
+              </div>
+            )}
+            {searchView === 'empty' && <p className="text-sm text-v2-muted px-1 py-2">לא נמצא מוצר תואם.</p>}
+            {searchView === 'results' && (
               <ul className="divide-y divide-v2-border">
                 {results.products.map((product) => {
                   const room = product.quantity - quantityOnDraft(draft, product.id);
@@ -201,7 +216,6 @@ export const QuickSaleV2: React.FC = () => {
                     </li>
                   );
                 })}
-                {results.products.length === 0 && !results.isLoading && <li className="py-3 text-sm text-v2-muted">לא נמצא מוצר תואם.</li>}
               </ul>
             )}
           </div>
@@ -240,7 +254,7 @@ export const QuickSaleV2: React.FC = () => {
                         inputMode="decimal"
                         autoComplete="off"
                         aria-label={line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
-                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2"
+                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-base md:text-sm"
                         value={unitFieldText(line)}
                         onChange={(event) => setDraftUnitPrice(businessId, line.key, event.target.value)}
                       />
@@ -281,7 +295,7 @@ export const QuickSaleV2: React.FC = () => {
 
       <div className="mt-4 rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-4 flex flex-col gap-3 lg:flex-row lg:items-end">
         <label className="flex-1 text-sm font-semibold">הערה
-          <textarea className="mt-1 w-full min-h-16 rounded-v2-control border border-v2-border p-2 font-normal" maxLength={500} placeholder="הערה לעסקה" value={draft.notes} onChange={(event) => setDraftNotes(businessId, event.target.value)} />
+          <textarea className="mt-1 w-full min-h-16 rounded-v2-control border border-v2-border p-2 font-normal text-base md:text-sm" maxLength={500} placeholder="הערה לעסקה" value={draft.notes} onChange={(event) => setDraftNotes(businessId, event.target.value)} />
         </label>
         <div className="flex flex-col gap-2 lg:w-64">
           {quote.unknownCostLines > 0 && <p className="text-sm text-v2-red">{UNKNOWN_COST_SALE_MESSAGE}</p>}
