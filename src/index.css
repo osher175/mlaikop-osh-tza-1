@@ -83,12 +83,28 @@
     overflow-x: hidden;
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
   body {
     @apply bg-background text-foreground font-sans;
     direction: rtl;
     overflow-x: hidden;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+  @media (max-width: 1023px), (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]):not([type="image"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
   }
 }
 
@@ -117,5 +133,38 @@
     .v2-card-title { font-size: 18px; }
   }
   .v2-safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+  .v2-safe-top { padding-top: env(safe-area-inset-top); }
+  .v2-inventory-results,
+  .v2-archive-results { container-type: inline-size; }
+  .v2-inventory-table,
+  .v2-archive-table { display: none; }
+  .v2-inventory-compact,
+  .v2-archive-compact { display: block; }
+  @container (min-width: 920px) {
+    .v2-inventory-compact { display: none; }
+    .v2-inventory-table { display: block; }
+  }
+  @container (min-width: 760px) {
+    .v2-archive-compact { display: none; }
+    .v2-archive-table { display: block; }
+  }
+  .v2-app-header {
+    min-height: calc(60px + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+    padding-left: calc(1rem + env(safe-area-inset-left));
+    padding-right: calc(1rem + env(safe-area-inset-right));
+  }
+  [role="alert"] + .v2-app-header {
+    min-height: 60px;
+    padding-top: 0;
+  }
+  [role="alert"] + .v2-safe-top {
+    padding-top: 0;
+  }
+  [role="alert"].sticky.top-0 {
+    padding-top: calc(0.75rem + env(safe-area-inset-top));
+    padding-left: calc(1rem + env(safe-area-inset-left));
+    padding-right: calc(1rem + env(safe-area-inset-right));
+  }
   @media (prefers-reduced-motion: reduce) { .v2-root * { transition: none !important; animation: none !important; } }
 }

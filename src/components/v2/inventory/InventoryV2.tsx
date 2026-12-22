@@ -276,11 +276,45 @@ export const InventoryV2: React.FC = () => {
       {catalog === 'archive' && businessId ? (
         <ProductArchivePanel businessId={businessId} search={debounced} pending={searchPending} canWrite={canEdit} />
       ) : null}
-      {catalog === 'active' && <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden max-w-full min-w-0">
+      {catalog === 'active' && <div className="v2-inventory-results rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden max-w-full min-w-0">
         {resultsPending ? <LoadingSkeleton variant="panel" /> : error ? <ErrorState onRetry={() => { void listed.refetch(); void available.refetch(); void completion.refetch(); }} /> : products.length === 0 ? (
           <EmptyState title="לא נמצאו מוצרים" description="נסו חיפוש אחר או סטטוס מלאי אחר." />
         ) : (
-          <div className="overflow-x-auto max-w-full min-w-0">
+          <>
+            <ul className="v2-inventory-compact divide-y divide-v2-border max-w-full min-w-0" aria-label="תוצאות מלאי">
+              {products.map((product) => {
+                const status = statusOf(product);
+                const brand = product.brand_id ? brands.data?.get(product.brand_id) : null;
+                const size = sizeFromName(product.name);
+                return (
+                  <li key={product.id} className="p-3 min-w-0">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <ProductThumb product={product} broken={brokenImages.has(product.id)} onOpen={() => setViewingImage(product)} onBroken={() => setBrokenImages((current) => { if (current.has(product.id)) return current; const next = new Set(current); next.add(product.id); return next; })} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <p className="font-bold break-words">{product.name}</p>
+                          <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                        </div>
+                        <p className="mt-0.5 text-[12px] text-v2-muted break-all">{product.barcode ? <Bidi>{product.barcode}</Bidi> : '—'}</p>
+                        <p className="mt-1 text-sm font-semibold break-words"><span className="text-v2-muted font-medium">מותג </span>{brand ?? '—'}</p>
+                        <p className="text-sm"><span className="text-v2-muted">מידה </span>{size ? <Bidi>{size}</Bidi> : '—'}</p>
+                      </div>
+                    </div>
+                    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm min-w-0">
+                      <div className="min-w-0"><dt className="text-v2-muted">מלאי</dt><dd className={`font-extrabold ${status.qty}`}>{num0.format(product.quantity)}</dd></div>
+                      <div className="min-w-0"><dt className="text-v2-muted">מחיר מכירה</dt><dd className="font-bold text-v2-primary-dark"><CurrencyValue value={product.price} /></dd></div>
+                      <div className="min-w-0"><dt className="text-v2-muted">עלות</dt><dd>{costHidden ? 'מוסתר' : <CurrencyValue value={product.cost} />}</dd></div>
+                      <div className="min-w-0"><dt className="text-v2-muted">מיקום</dt><dd className="break-words">{product.location ?? '—'}</dd></div>
+                    </dl>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {canEdit && <button type="button" className="h-10 px-3 rounded-v2-control text-v2-blue font-semibold" onClick={() => setEditing(product)}>פרטים</button>}
+                      <button type="button" className="h-10 px-3 rounded-v2-control bg-v2-primary text-white font-semibold inline-flex items-center gap-1 disabled:opacity-40" disabled={product.quantity <= 0} onClick={() => startSale(product)}><ShoppingCart className="h-4 w-4" aria-hidden /> מכירה</button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          <div className="v2-inventory-table overflow-x-auto max-w-full min-w-0">
             <table className="w-full min-w-[920px] text-sm">
               <thead className="bg-v2-table-head text-v2-muted">
                 <tr>
@@ -324,6 +358,7 @@ export const InventoryV2: React.FC = () => {
               </tbody>
             </table>
           </div>
+          </>
         )}
         <div className="flex items-center justify-between gap-2 px-3 py-2 border-t border-v2-border text-sm">
           <span>{resultsPending || isFetching ? 'מרענן…' : `${num0.format(total)} מוצרים`}</span>
