@@ -62,9 +62,6 @@ export async function completeQuickSale(draft: SaleDraft): Promise<CompletedQuic
     throw new Error('עסקה צריכה להכיל בין שורה אחת ל-50 שורות.');
   }
   const p_lines = quickSaleLinePayload(draft) as unknown as Json;
-  if (!quoteDraft(draft.lines).costComplete) {
-    throw new Error(UNKNOWN_COST_SALE_MESSAGE);
-  }
   await requireActiveSalesperson(draft.businessId, draft.salespersonEmployeeId);
 
   const { data, error } = await supabase.rpc('complete_quick_sale', {

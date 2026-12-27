@@ -20,6 +20,8 @@ import {
 import mlaikoLogo from '@/assets/mlaiko-logo-full.png';
 import { cn } from '@/lib/utils';
 import { useUserRole } from '@/hooks/useUserRole';
+import { useManagerMode } from '@/hooks/useManagerMode';
+import { ManagerModeControls } from '@/components/v2/ManagerModeControls';
 
 interface SidebarItemProps {
   to: string;
@@ -53,6 +55,7 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isMobileDrawer }) => {
   const location = useLocation();
   const { userRole, permissions } = useUserRole();
+  const { elevated } = useManagerMode();
 
   // Admin menu items - only for platform admins
   const adminMenuItems = [
@@ -164,7 +167,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isMobileDrawer }) 
     }
   ];
 
-  const currentMenuItems = permissions.isPlatformAdmin ? adminMenuItems : businessMenuItems;
+  const operationalMenuItems = [
+    { to: '/inventory', icon: <Package className="w-5 h-5" />, label: 'מלאי', show: permissions.canViewProducts },
+    { to: '/sale', icon: <ShoppingCart className="w-5 h-5" />, label: 'מכירה', show: permissions.canViewProducts },
+  ];
+  const currentMenuItems = permissions.isPlatformAdmin
+    ? adminMenuItems
+    : elevated
+      ? businessMenuItems
+      : operationalMenuItems;
 
   return (
     <div className="h-full flex flex-col bg-white overflow-hidden">
@@ -198,6 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, isMobileDrawer }) 
       </div>
 
       {/* Footer - Always at bottom */}
+      {!permissions.isPlatformAdmin && <div className="border-t border-gray-100 py-2"><ManagerModeControls /></div>}
       <div className="p-4 border-t border-gray-100 bg-gray-50 flex-shrink-0">
         <div className="text-xs text-gray-500 text-center">
           © 2026 Mlaiko

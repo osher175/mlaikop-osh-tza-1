@@ -66,4 +66,7 @@ verify_jwt = false
 [functions.historical-inventory-report]
 verify_jwt = true
 
+[functions.manager-pin-manage]
+verify_jwt = true
+
 

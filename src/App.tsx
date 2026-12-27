@@ -6,7 +6,10 @@ import { Loader2 } from "lucide-react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "@/lib/queryClient";
+import { ManagerModeProvider } from "@/hooks/useManagerMode";
+import { OperationalRouteGuard } from "@/components/OperationalRouteGuard";
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { SmartRedirect } from "@/components/SmartRedirect";
 import { AuthProvider } from "@/hooks/useAuth";
@@ -62,21 +65,13 @@ const RouteFallback = () => (
 
 const S42b3Review = import.meta.env.DEV ? lazy(() => import("./pages/dev/S42b3Review")) : null;
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60 * 5, // 5 minutes
-      gcTime: 1000 * 60 * 10, // 10 minutes
-    },
-  },
-});
-
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <BrowserRouter>
           <AuthProvider>
+            <ManagerModeProvider>
             <Routes>
               {/* Public routes */}
               <Route path="/auth" element={<Auth />} />
@@ -92,7 +87,7 @@ function App() {
               
               {/* Authenticated routes share a single MainLayout so Sidebar/Header
                   don't unmount on navigation (huge perceived-performance win). */}
-              <Route element={<MainLayout><Suspense fallback={<RouteFallback />}><Outlet /></Suspense></MainLayout>}>
+              <Route element={<MainLayout><Suspense fallback={<RouteFallback />}><OperationalRouteGuard><Outlet /></OperationalRouteGuard></Suspense></MainLayout>}>
               {/* Routes that must remain accessible even without an active subscription */}
               <Route
                 path="/profile"
@@ -324,6 +319,7 @@ function App() {
               <Route path="/" element={<SmartRedirect />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </ManagerModeProvider>
           </AuthProvider>
         </BrowserRouter>
         <Toaster />

@@ -24,7 +24,6 @@ export const StaleProductsPanel: React.FC = () => {
           name,
           quantity,
           location,
-          cost,
           price,
           expiration_date,
           created_at,

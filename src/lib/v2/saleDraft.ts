@@ -58,6 +58,11 @@ export const emptyDraft = (businessId: string): SaleDraft => ({
 
 const emit = () => listeners.forEach((listener) => listener());
 
+const persistableDraft = (draft: SaleDraft): SaleDraft => ({
+  ...draft,
+  lines: draft.lines.map((line) => ({ ...line, unitCost: null })),
+});
+
 const read = (businessId: string): SaleDraft => {
   const cached = memory.get(businessId);
   if (cached) return cached;
@@ -66,7 +71,7 @@ const read = (businessId: string): SaleDraft => {
     if (raw) {
       const parsed = JSON.parse(raw) as SaleDraft;
       if (parsed?.businessId === businessId && Array.isArray(parsed.lines) && parsed.idempotencyKey) {
-        const normalized = { ...parsed, lines: parsed.lines.map(normalizeDraftLine) };
+        const normalized = persistableDraft({ ...parsed, lines: parsed.lines.map(normalizeDraftLine) });
         memory.set(businessId, normalized);
         return normalized;
       }
@@ -82,9 +87,39 @@ const read = (businessId: string): SaleDraft => {
 const write = (draft: SaleDraft) => {
   memory.set(draft.businessId, draft);
   try {
-    localStorage.setItem(storageKey(draft.businessId), JSON.stringify(draft));
+    localStorage.setItem(storageKey(draft.businessId), JSON.stringify(persistableDraft(draft)));
   } catch {
     // The in-memory draft still works for this tab.
+  }
+  emit();
+};
+
+const lineIsManagerPriced = (line: DraftLine) => {
+  if (line.listUnitGross === null || line.unitPriceGross === null) return line.unitPriceGross !== line.listUnitGross;
+  return line.unitPriceGross !== line.listUnitGross || (line.lineTotalAgorot != null && line.lineTotalAgorot !== Math.round(line.listUnitGross * line.quantity * 100));
+};
+
+/** Drop unfinished manager-priced sales and strip any stored cost. */
+export const clearSensitiveSaleDrafts = () => {
+  for (const [businessId, draft] of memory.entries()) {
+    if (draft.lines.some(lineIsManagerPriced) || draft.lines.some((line) => line.unitCost !== null)) {
+      memory.delete(businessId);
+      try { localStorage.removeItem(storageKey(businessId)); } catch { /* ignore */ }
+    } else {
+      write(persistableDraft(draft));
+    }
+  }
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith('mlaiko.v2.saleDraft.')) continue;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as SaleDraft;
+      if (parsed?.lines?.some(lineIsManagerPriced)) localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage may be unavailable.
   }
   emit();
 };

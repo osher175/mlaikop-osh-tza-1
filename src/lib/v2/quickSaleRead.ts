@@ -1,6 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { QUICK_SALE_PERSISTENCE_READY } from '@/lib/v2/employeeAttribution';
 import { rangeToUtc, type AttributedSaleRow, type DayRange, type SaleRow } from '@/lib/v2/dashboardMetrics';
+import { attachManagerSaleLineCosts } from '@/lib/v2/managerReads';
 
 const PAGE = 1000;
 
@@ -37,7 +38,7 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
     quantity: number;
     unit_price_gross_ils: number;
     line_revenue_gross_ils: number;
-    unit_cost_ils: number | null;
+    unit_cost_ils?: number | null;
     list_unit_gross_ils: number | null;
     discount_ils: number | null;
     discount_percent: number | null;
@@ -45,7 +46,7 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
   for (let offset = 0; offset < ids.length * 50; offset += PAGE) {
     const { data, error: lineError } = await supabase
       .from('sale_lines')
-      .select('id, transaction_id, product_id, quantity, unit_price_gross_ils, line_revenue_gross_ils, unit_cost_ils, list_unit_gross_ils, discount_ils, discount_percent')
+      .select('id, transaction_id, product_id, quantity, unit_price_gross_ils, line_revenue_gross_ils, list_unit_gross_ils, discount_ils, discount_percent')
       .eq('business_id', businessId)
       .in('transaction_id', ids)
       .range(offset, offset + PAGE - 1);
@@ -53,8 +54,9 @@ export async function loadQuickSaleFacts(businessId: string, range: DayRange): P
     lines.push(...(data ?? []));
     if (!data || data.length < PAGE) break;
   }
+  const priced = await attachManagerSaleLineCosts(businessId, lines);
 
-  return lines.flatMap((line) => {
+  return priced.flatMap((line) => {
     const txn = byId.get(line.transaction_id);
     if (!txn || txn.status !== 'completed' || txn.reversed_at !== null) return [];
     const row: AttributedSaleRow = {

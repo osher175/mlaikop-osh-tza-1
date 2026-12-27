@@ -6,6 +6,8 @@ import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRole } from '@/hooks/useUserRole';
 import { NotificationDropdown } from '@/components/notifications/NotificationDropdown';
+import { ManagerModeControls } from '@/components/v2/ManagerModeControls';
+import { useV2UiEnabled } from '@/lib/v2/uiFlag';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,7 +19,8 @@ import {
 
 export const Header: React.FC<{ variant?: 'bar' | 'inline' }> = ({ variant = 'bar' }) => {
   const { signOut, user } = useAuth();
-  const { getRoleDisplayName, userRole } = useUserRole();
+  const { getRoleDisplayName, userRole, permissions } = useUserRole();
+  const v2 = useV2UiEnabled();
 
   const handleSignOut = async () => {
     try {
@@ -36,6 +39,7 @@ export const Header: React.FC<{ variant?: 'bar' | 'inline' }> = ({ variant = 'ba
       <div className="flex items-center justify-end">
         {/* Actions */}
         <div className="flex items-center gap-2 md:gap-3">
+          {!v2 && !permissions.isPlatformAdmin && <ManagerModeControls compact />}
           <NotificationDropdown />
           
           <DropdownMenu>

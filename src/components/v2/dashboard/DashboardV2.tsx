@@ -11,6 +11,7 @@ import {
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Header } from '@/components/layout/Header';
+import { ManagerModeControls } from '@/components/v2/ManagerModeControls';
 import { useIsSidebarDrawer } from '@/hooks/use-mobile';
 import { useUserRole } from '@/hooks/useUserRole';
 import { LoadingSkeleton, ErrorState, EmptyState, Bidi } from '@/components/v2';
@@ -229,7 +230,8 @@ export const DashboardV2: React.FC = () => {
             </div>
           </div>
           {!inDrawer && (
-            <div className="shrink-0">
+            <div className="shrink-0 flex items-center gap-2">
+              <ManagerModeControls compact />
               <Header variant="inline" />
             </div>
           )}

@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { attachManagerProductCosts } from '@/lib/v2/managerReads';
 import type { Database } from '@/integrations/supabase/types';
 import {
   acceptedTechnicalConfirmation,
@@ -401,7 +402,7 @@ export const loadProductEditorFields = async (businessId: string, productId: str
   const data = await runBudgeted(async (signal) => {
     const result = await supabase
       .from('products')
-      .select('name, barcode, price, cost, location, expiration_date, image, product_category_id, enable_whatsapp_supplier_notification, brand_id')
+      .select('name, barcode, price, location, expiration_date, image, product_category_id, enable_whatsapp_supplier_notification, brand_id')
       .eq('id', productId)
       .eq('business_id', businessId)
       .abortSignal(signal)
@@ -409,7 +410,9 @@ export const loadProductEditorFields = async (businessId: string, productId: str
     rawCatalogError(result.error);
     return result.data;
   });
-  return data;
+  if (!data) return data;
+  const [withCost] = await attachManagerProductCosts(businessId, [{ id: productId, ...data }]);
+  return { ...data, cost: withCost.cost };
 };
 
 export const loadProductBrandId = async (businessId: string, productId: string): Promise<string | null> => {

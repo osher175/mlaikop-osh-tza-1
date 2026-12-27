@@ -46,9 +46,7 @@ export const useOptimizedProducts = (searchTerm = '', limit = 50) => {
           location,
           expiration_date,
           price,
-          cost,
-          product_categories!inner(name),
-          suppliers!supplier_id(name)
+          product_categories!inner(name)
         `)
         .eq('business_id', business.id)
         .is('archived_at', null);

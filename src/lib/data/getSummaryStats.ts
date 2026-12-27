@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBusiness } from '@/hooks/useBusiness';
+import { loadManagerCycleProfit } from '@/lib/v2/managerReads';
 
 export const useSummaryStats = () => {
   const { user } = useAuth();
@@ -15,14 +16,14 @@ export const useSummaryStats = () => {
       // Get all products count (including those with quantity 0 or negative)
       const { count: totalProducts } = await supabase
         .from('products')
-        .select('*', { count: 'exact', head: true })
+        .select('id', { count: 'exact', head: true })
         .eq('business_id', business.id)
         .is('archived_at', null);
 
       // Get products currently in stock (quantity > 0)
       const { count: inStockCount } = await supabase
         .from('products')
-        .select('*', { count: 'exact', head: true })
+        .select('id', { count: 'exact', head: true })
         .eq('business_id', business.id)
         .is('archived_at', null)
         .gt('quantity', 0);
@@ -30,7 +31,7 @@ export const useSummaryStats = () => {
       // Get out of stock products (quantity <= 0)
       const { count: outOfStockCount } = await supabase
         .from('products')
-        .select('*', { count: 'exact', head: true })
+        .select('id', { count: 'exact', head: true })
         .eq('business_id', business.id)
         .is('archived_at', null)
         .lte('quantity', 0);
@@ -47,27 +48,21 @@ export const useSummaryStats = () => {
       // Get low stock products count (quantity > 0 but <= threshold)
       const { count: lowStockCount } = await supabase
         .from('products')
-        .select('*', { count: 'exact', head: true })
+        .select('id', { count: 'exact', head: true })
         .eq('business_id', business.id)
         .is('archived_at', null)
         .gt('quantity', 0)
         .lte('quantity', threshold);
 
       // Get latest monthly profit (placeholder calculation)
-      const { data: salesData } = await supabase
-        .from('sales_cycles')
-        .select('profit')
-        .eq('business_id', business.id)
-        .order('period_end', { ascending: false })
-        .limit(1)
-        .single();
+      const monthlyProfit = await loadManagerCycleProfit(business.id);
 
       return {
         totalProducts: totalProducts || 0,
         inStockCount: inStockCount || 0,
         lowStockCount: lowStockCount || 0,
         outOfStockCount: outOfStockCount || 0,
-        monthlyProfit: salesData?.profit || 0,
+        monthlyProfit: monthlyProfit || 0,
       };
     },
     enabled: !!user?.id && !!business?.id,

@@ -5,6 +5,9 @@ import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useDebounce } from '@/hooks/use-debounce';
 import { useCostVisibility } from '@/hooks/useCostVisibility';
+import { useManagerMode } from '@/hooks/useManagerMode';
+import { MANAGER_REQUIRED_PRICE } from '@/lib/v2/operationalCatalog';
+import { clearSensitiveSaleDrafts } from '@/lib/v2/saleDraft';
 import { useInventoryProductsPage, type InventoryProduct } from '@/hooks/useInventoryProductsPage';
 import { useEmployees } from '@/hooks/v2/useEmployees';
 import { useSaleDraft } from '@/hooks/v2/useSaleDraft';
@@ -29,7 +32,7 @@ const ils = new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS',
 const pct = new Intl.NumberFormat('he-IL', { maximumFractionDigits: 1 });
 const INVENTORY_QUERY = 'mlaiko.v2.inventoryQuery';
 
-const addProduct = (businessId: string, product: InventoryProduct, quantity: number, axle: 'single' | 'front' | 'rear') => {
+const addProduct = (businessId: string, product: InventoryProduct, quantity: number, axle: 'single' | 'front' | 'rear', elevated: boolean) => {
   addDraftLine(businessId, {
     productId: product.id,
     name: product.name,
@@ -38,7 +41,7 @@ const addProduct = (businessId: string, product: InventoryProduct, quantity: num
     available: product.quantity,
     unitPriceGross: product.price,
     listUnitGross: product.price,
-    unitCost: product.cost,
+    unitCost: elevated ? product.cost : null,
     axle,
     image: product.image,
     sizeLabel: sizeFromName(product.name),
@@ -49,7 +52,8 @@ export const QuickSaleV2: React.FC = () => {
   const { businessContext } = useBusinessAccess();
   const businessId = businessContext?.business_id ?? null;
   const { permissions } = useUserRole();
-  const canPrice = !!permissions.canEditProducts;
+  const { elevated } = useManagerMode();
+  const canPrice = elevated && !!permissions.canEditProducts;
   const draft = useSaleDraft(businessId);
   const employees = useEmployees(QUICK_SALE_PERSISTENCE_READY);
   const { hidden: costHidden } = useCostVisibility();
@@ -70,6 +74,10 @@ export const QuickSaleV2: React.FC = () => {
   const inventoryQuery = (() => { try { return sessionStorage.getItem(INVENTORY_QUERY) ?? ''; } catch { return ''; } })();
 
   useEffect(() => {
+    if (!elevated) clearSensitiveSaleDrafts();
+  }, [elevated]);
+
+  useEffect(() => {
     if (!draft || !employees.ready || employees.isLoading || !draft.salespersonEmployeeId) return;
     const selected = employees.employees.find((employee) => employee.id === draft.salespersonEmployeeId);
     if (selected?.is_active) return;
@@ -85,8 +93,8 @@ export const QuickSaleV2: React.FC = () => {
       setSaveError('יש לבחור איש מכירות לפני אישור העסקה');
       return;
     }
-    if (!quote.costComplete) {
-      setSaveError(UNKNOWN_COST_SALE_MESSAGE);
+    if (quote.missingPriceLines > 0) {
+      setSaveError(MANAGER_REQUIRED_PRICE);
       return;
     }
     if (!QUICK_SALE_PERSISTENCE_READY || savingRef.current) return;
@@ -158,7 +166,8 @@ export const QuickSaleV2: React.FC = () => {
             <SummaryRow label="מחיר לפני מע״מ" value={quote.netText === null ? '—' : ils.format(Number(quote.netText))} />
             <SummaryRow label={`מע״מ ${pct.format(quote.vatRate * 100)}%`} value={quote.vatText === null ? '—' : ils.format(Number(quote.vatText))} />
             <SummaryRow label="מחיר כולל מע״מ" value={quote.grossText === null ? '—' : ils.format(Number(quote.grossText))} strong />
-            <SummaryRow label="עלות ידועה" value={quote.knownCost === null ? 'לא ידוע' : ils.format(quote.knownCost)} />
+            {elevated && <SummaryRow label="עלות ידועה" value={quote.knownCost === null ? 'לא ידוע' : ils.format(quote.knownCost)} />}
+            {elevated && (
             <div className={`rounded-2xl px-3 py-3 ${quote.costComplete && quote.knownProfit !== null ? 'bg-[#e9f9ef]' : 'bg-v2-table-head'}`}>
               <div className="flex items-center justify-between gap-3">
                 <span className="font-bold">רווח גולמי</span>
@@ -168,6 +177,7 @@ export const QuickSaleV2: React.FC = () => {
                 {draft.lines.length === 0 ? 'אין עדיין שורות בעסקה.' : quote.marginPct === null ? 'שיעור הרווח אינו מוצג כי כיסוי העלות אינו מלא.' : `שיעור רווח ${pct.format(quote.marginPct)}%`}
               </p>
             </div>
+            )}
           </section>
         </aside>
 
@@ -212,7 +222,7 @@ export const QuickSaleV2: React.FC = () => {
                           <span className={`text-xs ${room < 1 ? 'text-v2-red font-semibold' : 'text-v2-muted'}`}>{room < 1 ? 'אין מלאי זמין' : `זמין ${room}`} · <CurrencyValue value={product.price} /></span>
                         </span>
                       </span>
-                      <button type="button" className={v2Button.secondary} disabled={room < 1} onClick={() => { addProduct(businessId, product, pendingQty, axleOf); setSearch(''); }}>הוספה</button>
+                      <button type="button" className={v2Button.secondary} disabled={room < 1} onClick={() => { addProduct(businessId, product, pendingQty, axleOf, elevated); setSearch(''); }}>הוספה</button>
                     </li>
                   );
                 })}
@@ -278,12 +288,12 @@ export const QuickSaleV2: React.FC = () => {
                     )}
                     <p className="mt-1 text-xs text-v2-muted">הסכום הזה נשמר בעסקה.</p>
                   </label>
-                  <div>עלות ליחידה
+                  {elevated && <div>עלות ליחידה
                     <p className="mt-2 font-semibold">{costHidden ? 'מוסתר' : line.unitCost === null ? 'לא ידוע' : ils.format(line.unitCost)}</p>
-                  </div>
-                  <div>הנחה
+                  </div>}
+                  {elevated && <div>הנחה
                     <p className="mt-2 font-semibold">{discount === null ? 'מחיר מחירון לא ידוע' : discount === 0 ? 'אין הנחה' : ils.format(agorotToNumber(BigInt(discount)))}</p>
-                  </div>
+                  </div>}
                 </div>
                 {money.ok === false && <p className="mt-2 text-sm font-semibold text-v2-red">{money.message}</p>}
               </article>
@@ -298,10 +308,10 @@ export const QuickSaleV2: React.FC = () => {
           <textarea className="mt-1 w-full min-h-16 rounded-v2-control border border-v2-border p-2 font-normal text-base md:text-sm" maxLength={500} placeholder="הערה לעסקה" value={draft.notes} onChange={(event) => setDraftNotes(businessId, event.target.value)} />
         </label>
         <div className="flex flex-col gap-2 lg:w-64">
-          {quote.unknownCostLines > 0 && <p className="text-sm text-v2-red">{UNKNOWN_COST_SALE_MESSAGE}</p>}
-          <button type="button" className={`${v2Button.primary} w-full`} disabled={!QUICK_SALE_PERSISTENCE_READY || saving || draft.lines.length === 0 || quote.missingPriceLines > 0 || !quote.costComplete || !draft.salespersonEmployeeId} onClick={confirmSale}>{saving ? 'שומר…' : 'אישור מכירה'}</button>
+          {quote.missingPriceLines > 0 && <p className="text-sm text-v2-red">{MANAGER_REQUIRED_PRICE}</p>}
+          <button type="button" className={`${v2Button.primary} w-full`} disabled={!QUICK_SALE_PERSISTENCE_READY || saving || draft.lines.length === 0 || quote.missingPriceLines > 0 || !draft.salespersonEmployeeId} onClick={confirmSale}>{saving ? 'שומר…' : 'אישור מכירה'}</button>
           <button type="button" className={v2Button.secondary} onClick={() => clearSaleDraft(businessId)}>ניקוי טיוטה</button>
-          <button
+          {elevated && <button
             type="button"
             className={v2Button.secondary}
             disabled={!QUICK_SALE_PERSISTENCE_READY || reversing || !savedId}
@@ -320,7 +330,7 @@ export const QuickSaleV2: React.FC = () => {
                 setReversing(false);
               }
             }}
-          >{reversing ? 'מבטל…' : 'ביטול העסקה האחרונה'}</button>
+          >{reversing ? 'מבטל…' : 'ביטול העסקה האחרונה'}</button>}
           <p className="text-xs text-v2-muted">{QUICK_SALE_PERSISTENCE_READY ? 'השמירה האטומית פעילה.' : 'האישור חסום עד להפעלת השמירה האטומית. הטיוטה לא נרשמת ולא מורידה מלאי.'}</p>
           {!QUICK_SALE_PERSISTENCE_READY && <p className="text-xs text-v2-muted">ביטול מכירה מהירה כבוי. המלאי לא ישתנה.</p>}
           {savedId && !saveError && <p className="text-xs text-v2-green font-semibold">העסקה נשמרה. <Bidi>{savedId}</Bidi></p>}

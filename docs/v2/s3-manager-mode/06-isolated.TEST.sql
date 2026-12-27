@@ -1,0 +1,31 @@
+-- NOTRUN. Isolated database only. Do not run on production.
+-- This file is a checklist for the combined verification stage.
+-- It must not be executed against the production project.
+
+-- 1. Apply 02-foundation.UNAPPLIED.sql on an isolated copy.
+-- 2. Confirm current inventory_products_page still returns cost before activation.
+-- 3. Confirm operational_inventory_products_page omits cost and keeps search terms.
+-- 4. Apply 03-activate.UNAPPLIED.sql.
+-- 5. As an authenticated operational session:
+--    - inventory_products_page items have no cost key
+--    - SELECT cost FROM products fails
+--    - complete_quick_sale with a custom total fails
+--    - complete_quick_sale with omitted prices charges the catalog price when cost is known
+--    - complete_quick_sale with a missing catalog price fails
+--    - complete_quick_sale with missing cost fails with 'known cost is required' and does not return the cost
+--    - archive_product, record_stock_adjustment, reverse_quick_sale, record_customer_return fail
+--    - reports_aggregate, yoy_financials, insights_aggregate, get_top_sales_by_dimension fail
+--    - SELECT FROM import_costs, purchase_orders, product_cost_events returns no rows
+--    - save_purchase_order_batch and import_receipt_start fail
+-- 6. Verify a six-digit PIN, present the token with the same auth session:
+--    - inventory_products_page items include cost
+--    - reports_aggregate succeeds inside the original tenant
+--    - purchase_orders and import_costs become readable inside the original tenant
+-- 7. Lock or wait more than five minutes. The same token fails closed.
+-- 8. A second auth session cannot reuse the first session token.
+-- 9. Five wrong PINs lock that user. A new client device id does not reset the lock.
+-- 10. manager_pin_set_verified is not executable by authenticated.
+-- 11. Club API still returns price and quantity and omits cost.
+-- 12. A club-scoped key is rejected by public-api.
+-- 13. A retail_iq key is rejected by public-api and accepted only by retail-iq-api.
+-- 14. Apply 05-rollback.UNAPPLIED.sql and confirm the captured live sale and search bodies return.

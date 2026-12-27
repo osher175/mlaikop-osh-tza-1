@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { attachManagerImportItemCosts } from '@/lib/v2/managerReads';
 
 export const COST_CATEGORY_LABELS: Record<string, string> = {
   international_freight: 'הובלה בינלאומית',
@@ -85,12 +86,12 @@ export const useImportOrder = (orderId?: string) => {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('import_order_items')
-        .select('*, brands:brand_id(id, name)')
+        .select('id, brand_id, business_id, created_at, currency_code, import_order_id, item_status, manufacturer_name, model_name, not_arriving_quantity, ordered_quantity, planned_sale_price_ils, product_description, product_id, received_quantity, shortage_notes, shortage_resolution, shortage_resolved_at, shortage_resolved_by, size_label, supplier_sku, updated_at, brands:brand_id(id, name)')
         .eq('import_order_id', orderId!)
         .order('created_at', { ascending: true })
         .limit(200);
       if (error) throw error;
-      return data ?? [];
+      return attachManagerImportItemCosts(data?.[0]?.business_id, data ?? []);
     },
     enabled: !!orderId,
   });

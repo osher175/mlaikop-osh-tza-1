@@ -1,5 +1,15 @@
+import { managerRequestToken, MANAGER_TOKEN_HEADER } from '@/lib/v2/managerSession';
+
 const DEFAULT_LOCK_TIMEOUT_MS = 5000;
 const DEFAULT_AUTH_FETCH_TIMEOUT_MS = 12000;
+
+function withManagerHeader(input: RequestInfo | URL, init?: RequestInit): RequestInit | undefined {
+  const token = managerRequestToken();
+  if (!token) return init;
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  headers.set(MANAGER_TOKEN_HEADER, token);
+  return { ...init, headers };
+}
 
 type LockRequest = (
   name: string,
@@ -51,10 +61,11 @@ export function authFetch(
   timeoutMs = DEFAULT_AUTH_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
-  if (!url.includes('/auth/v1/')) return fetch(input, init);
+  const nextInit = withManagerHeader(input, init);
+  if (!url.includes('/auth/v1/')) return fetch(input, nextInit);
   const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
-  return fetch(input, { ...init, signal });
+  const signal = nextInit?.signal ? AbortSignal.any([nextInit.signal, timeout]) : timeout;
+  return fetch(input, { ...nextInit, signal });
 }
 
 export function authLock<R>(name: string, acquireTimeout: number, fn: () => Promise<R>): Promise<R> {

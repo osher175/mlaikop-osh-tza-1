@@ -13,6 +13,9 @@ import {
   type OpeningAttempt,
 } from '@/lib/v2/legacyInventoryWrite';
 import type { Database } from '@/integrations/supabase/types';
+import { OPERATIONAL_PRODUCT_SELECT, projectOperationalProducts } from '@/lib/v2/operationalCatalog';
+import { attachManagerProductCosts } from '@/lib/v2/managerReads';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 type Product = Database['public']['Tables']['products']['Row'];
 type ProductInsert = Database['public']['Tables']['products']['Insert'];
@@ -53,11 +56,7 @@ export const useProducts = () => {
       
       const { data, error } = await supabase
         .from('products')
-        .select(`
-          *,
-          product_categories(name),
-          product_thresholds(low_stock_threshold)
-        `)
+        .select(OPERATIONAL_PRODUCT_SELECT)
         .eq('business_id', businessContext.business_id)
         .is('archived_at', null)
         .order('created_at', { ascending: false });
@@ -67,7 +66,10 @@ export const useProducts = () => {
         throw error;
       }
       
-      return data || [];
+      const projected = projectOperationalProducts((data ?? []) as Record<string, unknown>[]);
+      return managerSessionSnapshot().elevated
+        ? await attachManagerProductCosts(businessContext.business_id, projected as Array<{ id: string }>)
+        : projected;
     },
     enabled: !!user?.id && !!businessContext?.business_id,
     staleTime: 2 * 60 * 1000, // 2 minutes
@@ -146,7 +148,7 @@ export const useProducts = () => {
             business_id: businessContext.business_id,
             created_by: user.id,
           })
-          .select()
+          .select('id')
           .single();
         if (error) {
           console.error('Error creating product:', error);

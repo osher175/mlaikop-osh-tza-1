@@ -51,6 +51,15 @@ export function hebrewSaleError(error: unknown): string {
   if (text.includes('list price does not match')) {
     return 'מחיר המחירון השתנה מאז שהמוצר נוסף. העסקה לא נשמרה. יש להוסיף את המוצר מחדש.';
   }
+  if (text.includes('catalog price required')) {
+    return 'חסר מחיר מכירה. נדרשת כניסת מנהל.';
+  }
+  if (text.includes('known cost is required')) {
+    return 'לא ניתן להשלים את המכירה. נדרשת כניסת מנהל.';
+  }
+  if (text.includes('price override rejected')) {
+    return 'המכירה מתבצעת במחיר הקטלוג בלבד. העסקה לא נשמרה.';
+  }
   if (text.includes('insufficient stock') || code === '23514') {
     return 'אין מספיק מלאי לאחד המוצרים. העסקה לא נשמרה והמלאי לא השתנה.';
   }

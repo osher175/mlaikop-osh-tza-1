@@ -12,6 +12,20 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "GET, OPTIONS",
 };
 
+const PUBLIC_PRODUCT_FIELDS = "id, name, quantity, price, product_category_id, business_id, barcode, image, location, updated_at";
+const FINANCIAL_KEYS = new Set(["cost", "supplier_id", "preferred_supplier_id", "cost_snapshot_ils", "purchase_unit_ils", "purchase_total_ils", "unit_cost_ils", "line_cost_ex_vat_ils", "known_cost_ex_vat_ils", "total_cost", "profit", "supplier_unit_cost", "expected_unit_cost_ils", "agreed_unit_cost", "price_per_unit"]);
+
+const stripFinancial = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stripFinancial);
+  if (!value || typeof value !== "object") return value;
+  const next: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    if (FINANCIAL_KEYS.has(key)) continue;
+    next[key] = stripFinancial(nested);
+  }
+  return next;
+};
+
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -95,7 +109,7 @@ Deno.serve(async (req) => {
   const keyHash = await sha256Hex(apiKey);
   const { data: keyRow, error: keyErr } = await admin
     .from("api_keys")
-    .select("id, business_id, revoked_at, expires_at")
+    .select("id, business_id, revoked_at, expires_at, scope")
     .eq("key_hash", keyHash)
     .maybeSingle();
 
@@ -103,6 +117,9 @@ Deno.serve(async (req) => {
   if (keyRow.revoked_at) return json({ error: "API key has been revoked" }, 401);
   if (keyRow.expires_at && new Date(keyRow.expires_at) < new Date()) {
     return json({ error: "API key has expired" }, 401);
+  }
+  if (keyRow.scope && keyRow.scope !== "public") {
+    return json({ error: "API key scope is not allowed for this endpoint" }, 403);
   }
 
   if (!checkRate(keyRow.id)) {
@@ -121,7 +138,7 @@ Deno.serve(async (req) => {
     if (m) {
       const { data, error } = await admin
         .from("products")
-        .select("*")
+        .select(PUBLIC_PRODUCT_FIELDS)
         .eq("business_id", bid)
         .eq("id", m[1])
         .maybeSingle();
@@ -132,7 +149,7 @@ Deno.serve(async (req) => {
       const { page, limit, from, to } = parsePagination(url);
       const { data, count, error } = await admin
         .from("products")
-        .select("*", { count: "exact" })
+        .select(PUBLIC_PRODUCT_FIELDS, { count: "exact" })
         .eq("business_id", bid)
         .order("name", { ascending: true })
         .range(from, to);
@@ -230,7 +247,7 @@ Deno.serve(async (req) => {
       // Products with quantity <= threshold (per-product override or default 5)
       const { data: products, error: pErr } = await admin
         .from("products")
-        .select("id, name, quantity, cost, price, supplier_id, product_category_id, business_id")
+        .select(PUBLIC_PRODUCT_FIELDS)
         .eq("business_id", bid)
         .order("quantity", { ascending: true })
         .range(from, to);
@@ -294,5 +311,5 @@ Deno.serve(async (req) => {
   await logUsage(keyRow.id, bid, path, status,
     req.headers.get("x-forwarded-for"), req.headers.get("user-agent"));
 
-  return json(body, status);
+  return json(stripFinancial(body), status);
 });

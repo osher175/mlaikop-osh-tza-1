@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils';
 import { useUserRole } from '@/hooks/useUserRole';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { buildV2Nav, isNavActive } from './navConfig';
+import { useManagerMode } from '@/hooks/useManagerMode';
 import { SidebarV2 } from './SidebarV2';
 import { isEditableElement, softwareKeyboardOpen } from '@/lib/v2/mobileKeyboard';
 
@@ -15,10 +16,15 @@ export const MOBILE_NAV_HEIGHT = 64;
 export const MobileBottomNav: React.FC<{ docked?: boolean }> = ({ docked = false }) => {
   const { pathname } = useLocation();
   const { permissions } = useUserRole();
+  const { elevated } = useManagerMode();
   const [moreOpen, setMoreOpen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const { primary } = buildV2Nav(permissions);
-  const items = permissions.isPlatformAdmin ? primary.slice(0, 4) : primary.filter((i) => PRIMARY_KEYS.includes(i.key));
+  const { primary } = buildV2Nav(permissions, elevated || permissions.isPlatformAdmin);
+  const items = permissions.isPlatformAdmin
+    ? primary.slice(0, 4)
+    : elevated
+      ? primary.filter((i) => PRIMARY_KEYS.includes(i.key))
+      : primary.filter((i) => i.key === 'inventory' || i.key === 'sales');
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -80,10 +86,12 @@ export const MobileBottomNav: React.FC<{ docked?: boolean }> = ({ docked = false
               </Link>
             );
           })}
+          {(elevated || permissions.isPlatformAdmin) && (
           <button type="button" onClick={() => setMoreOpen(true)} className={cn(cell, 'text-v2-navy')} aria-haspopup="dialog">
             <MoreHorizontal className="h-5 w-5" aria-hidden />
             <span>עוד</span>
           </button>
+          )}
         </div>
       </nav>
       <Sheet open={moreOpen} onOpenChange={setMoreOpen}>

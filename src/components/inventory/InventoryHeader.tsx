@@ -4,6 +4,7 @@ import { BillingLockedButton } from '@/components/billing/BillingLockedButton';
 import { Plus, Download, Eye, EyeOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useCostVisibility } from '@/hooks/useCostVisibility';
+import { useManagerMode } from '@/hooks/useManagerMode';
 import { exportInventoryToCSV } from '@/utils/exportInventoryCSV';
 import { fetchAllMatchingProducts, type StockFilter } from '@/hooks/useInventoryProductsPage';
 import { useToast } from '@/hooks/use-toast';
@@ -55,6 +56,7 @@ export const InventoryHeader: React.FC<InventoryHeaderProps> = ({
   const navigate = useNavigate();
   const { toast } = useToast();
   const { hidden: costHidden, toggle: toggleCost } = useCostVisibility();
+  const { elevated } = useManagerMode();
 
   const [isExporting, setIsExporting] = React.useState(false);
 
@@ -127,7 +129,7 @@ export const InventoryHeader: React.FC<InventoryHeaderProps> = ({
         </p>
       </div>
       <div className="flex flex-col sm:flex-col md:flex-row gap-2 w-full md:w-auto md:items-center">
-        <TooltipProvider>
+        {elevated && <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -145,8 +147,8 @@ export const InventoryHeader: React.FC<InventoryHeaderProps> = ({
               <p>{costHidden ? 'הצג מחיר עלות' : 'הסתר מחיר עלות (מומלץ ליד לקוחות)'}</p>
             </TooltipContent>
           </Tooltip>
-        </TooltipProvider>
-        <TooltipProvider>
+        </TooltipProvider>}
+        {elevated && <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button 
@@ -163,14 +165,14 @@ export const InventoryHeader: React.FC<InventoryHeaderProps> = ({
               <p>נפתח באקסל ומוכן להדפסה</p>
             </TooltipContent>
           </Tooltip>
-        </TooltipProvider>
-        <BillingLockedButton
+        </TooltipProvider>}
+        {elevated && <BillingLockedButton
           className="bg-primary hover:bg-primary-600 h-12 min-h-[44px] min-w-[44px] w-full md:w-auto"
           onClick={() => navigate('/add-product')}
         >
           <Plus className="w-5 h-5 ml-2" />
           הוסף מוצר חדש
-        </BillingLockedButton>
+        </BillingLockedButton>}
       </div>
     </div>
   );

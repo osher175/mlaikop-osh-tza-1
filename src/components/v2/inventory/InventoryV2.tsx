@@ -7,6 +7,9 @@ import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useDebounce } from '@/hooks/use-debounce';
 import { useCostVisibility } from '@/hooks/useCostVisibility';
+import { useManagerMode } from '@/hooks/useManagerMode';
+import { OPERATIONAL_PRODUCT_SELECT, projectOperationalProducts } from '@/lib/v2/operationalCatalog';
+import { attachManagerProductCosts } from '@/lib/v2/managerReads';
 import { useToast } from '@/hooks/use-toast';
 import {
   useInventoryProductsPage, useInventoryStockCounts, fetchAllMatchingProducts, type InventoryProduct, type StockFilter,
@@ -69,21 +72,23 @@ export const InventoryV2: React.FC = () => {
   const { businessContext } = useBusinessAccess();
   const { permissions } = useUserRole();
   const { hidden: costHidden, toggle: toggleCost } = useCostVisibility();
+  const { elevated } = useManagerMode();
   const [editing, setEditing] = React.useState<InventoryProduct | null>(null);
   const [viewingImage, setViewingImage] = React.useState<InventoryProduct | null>(null);
   const [brokenImages, setBrokenImages] = React.useState<ReadonlySet<string>>(() => new Set());
   const [exporting, setExporting] = React.useState(false);
 
   const search = params.get('q') ?? '';
-  const catalog = params.get('catalog') === 'archive' ? 'archive' : 'active';
+  const catalog = elevated && params.get('catalog') === 'archive' ? 'archive' : 'active';
   const stockFilter: StockFilter = isStock(params.get('stock')) ? params.get('stock') as StockFilter : 'all';
-  const specFilter: CatalogFilter = isSpec(params.get('spec')) ? params.get('spec') as CatalogFilter : 'none';
+  const specFilter: CatalogFilter = elevated && isSpec(params.get('spec')) ? params.get('spec') as CatalogFilter : 'none';
   const availableOnly = params.get('available') === '1';
   const page = Math.max(1, Number(params.get('page')) || 1);
   const debounced = useDebounce(search, SEARCH_DEBOUNCE_MS);
   const searchPending = searchInputPending(search, debounced);
   const businessId = businessContext?.business_id ?? null;
   const canEdit = !!permissions.canEditProducts;
+  const canManage = elevated && canEdit;
   const hideOutOfStock = availableOnly && stockFilter === 'all';
 
   const update = (patch: Record<string, string | null>) => {
@@ -98,11 +103,11 @@ export const InventoryV2: React.FC = () => {
 
   const listed = useInventoryProductsPage(debounced, hideOutOfStock ? 'all' : stockFilter, page, PAGE_SIZE);
   const available = useQuery({
-    queryKey: ['v2-inventory-available', businessId, searchIdentity(debounced), page],
+    queryKey: ['v2-inventory-available', businessId, searchIdentity(debounced), page, elevated],
     enabled: !!businessId && hideOutOfStock,
     queryFn: async ({ signal }) => {
       const load = async (excludeArchived: boolean) => {
-        let query = supabase.from('products').select('*', { count: 'exact' }).eq('business_id', businessId!).gt('quantity', 0);
+        let query = supabase.from('products').select(OPERATIONAL_PRODUCT_SELECT, { count: 'exact' }).eq('business_id', businessId!).gt('quantity', 0);
         if (excludeArchived) query = query.is('archived_at', null);
         const terms = tireSizeSearchTerms(debounced).map(sanitizeSearchTerm).filter(Boolean);
         if (terms.length) {
@@ -116,7 +121,9 @@ export const InventoryV2: React.FC = () => {
       let result = await load(true);
       if (result.error && archiveMigrationPending(result.error)) result = await load(false);
       if (result.error) throw result.error;
-      return { items: (result.data ?? []) as InventoryProduct[], total: result.count ?? 0 };
+      const projected = projectOperationalProducts((result.data ?? []) as Record<string, unknown>[]) as InventoryProduct[];
+      const items = elevated ? await attachManagerProductCosts(businessId, projected) as InventoryProduct[] : projected;
+      return { items, total: result.count ?? 0 };
     },
   });
   const { counts, isLoading: countsLoading } = useInventoryStockCounts();
@@ -152,7 +159,7 @@ export const InventoryV2: React.FC = () => {
       available: product.quantity,
       unitPriceGross: product.price,
       listUnitGross: product.price,
-      unitCost: product.cost,
+      unitCost: elevated ? product.cost : null,
       axle: 'single',
       image: product.image,
       sizeLabel: sizeFromName(product.name),
@@ -207,9 +214,9 @@ export const InventoryV2: React.FC = () => {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={v2Button.primary} onClick={() => navigate('/sale')}><ShoppingCart className="h-4 w-4" aria-hidden /> מכירה חדשה</button>
-          {canEdit && <button type="button" className={v2Button.secondary} onClick={() => navigate('/add-product')}><PackagePlus className="h-4 w-4" aria-hidden /> הוספת מוצר</button>}
-          <button type="button" className={v2Button.secondary} disabled={exporting || total === 0} onClick={exportExcel}><Download className="h-4 w-4" aria-hidden /> {exporting ? 'מייצא…' : 'ייצוא לאקסל'}</button>
-          <button type="button" className={v2Button.secondary} onClick={toggleCost}>{costHidden ? 'הצג עלות' : 'הסתר עלות'}</button>
+          {canManage && <button type="button" className={v2Button.secondary} onClick={() => navigate('/add-product')}><PackagePlus className="h-4 w-4" aria-hidden /> הוספת מוצר</button>}
+          {elevated && <button type="button" className={v2Button.secondary} disabled={exporting || total === 0} onClick={exportExcel}><Download className="h-4 w-4" aria-hidden /> {exporting ? 'מייצא…' : 'ייצוא לאקסל'}</button>}
+          {elevated && <button type="button" className={v2Button.secondary} onClick={toggleCost}>{costHidden ? 'הצג עלות' : 'הסתר עלות'}</button>}
         </div>
       </div>
 
@@ -235,7 +242,7 @@ export const InventoryV2: React.FC = () => {
       <div className="rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] p-3 mb-3 flex flex-col gap-3">
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="קטלוג מוצרים">
           <button type="button" role="tab" aria-selected={catalog === 'active'} className={catalog === 'active' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: null, page: null })}>מלאי פעיל</button>
-          <button type="button" role="tab" aria-selected={catalog === 'archive'} className={catalog === 'archive' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: 'archive', page: null })}>ארכיון</button>
+          {elevated && <button type="button" role="tab" aria-selected={catalog === 'archive'} className={catalog === 'archive' ? v2Button.primary : v2Button.secondary} onClick={() => update({ catalog: 'archive', page: null })}>ארכיון</button>}
         </div>
         <SearchInput value={search} onChange={(value) => update({ q: value || null, page: null })} label={catalog === 'archive' ? 'חיפוש בארכיון' : 'חיפוש מלאי'} placeholder={catalog === 'archive' ? 'חיפוש לפי שם או ברקוד' : 'חיפוש לפי שם, מידה בתוך השם, מותג בתוך השם, ברקוד או מיקום'} />
         {catalog === 'active' && <div className="flex flex-wrap items-center gap-3 min-w-0">
@@ -257,7 +264,7 @@ export const InventoryV2: React.FC = () => {
             />
             הצג רק מוצרים זמינים
           </label>
-          <label className="text-sm font-semibold text-v2-navy max-w-full min-w-0">
+          {elevated && <label className="text-sm font-semibold text-v2-navy max-w-full min-w-0">
             השלמת מפרט צמיג
             <select className="mr-2 h-11 max-w-full min-w-0 rounded-v2-control border border-v2-border bg-v2-surface px-3 text-base md:text-sm" value={specFilter} onChange={(event) => update({ spec: event.target.value === 'none' ? null : event.target.value, page: null })}>
               <option value="none">כל המוצרים</option>
@@ -269,12 +276,12 @@ export const InventoryV2: React.FC = () => {
               <option value="performance_unverified">ביצועים לא מאומתים</option>
               <option value="performance_partial">ביצועים מאומתים חלקית</option>
             </select>
-          </label>
+          </label>}
         </div>}
       </div>
 
       {catalog === 'archive' && businessId ? (
-        <ProductArchivePanel businessId={businessId} search={debounced} pending={searchPending} canWrite={canEdit} />
+        <ProductArchivePanel businessId={businessId} search={debounced} pending={searchPending} canWrite={canManage} />
       ) : null}
       {catalog === 'active' && <div className="v2-inventory-results rounded-[18px] bg-v2-surface border border-v2-border shadow-[var(--v2-shadow)] overflow-hidden max-w-full min-w-0">
         {resultsPending ? <LoadingSkeleton variant="panel" /> : error ? <ErrorState onRetry={() => { void listed.refetch(); void available.refetch(); void completion.refetch(); }} /> : products.length === 0 ? (
@@ -303,11 +310,11 @@ export const InventoryV2: React.FC = () => {
                     <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-sm min-w-0">
                       <div className="min-w-0"><dt className="text-v2-muted">מלאי</dt><dd className={`font-extrabold ${status.qty}`}>{num0.format(product.quantity)}</dd></div>
                       <div className="min-w-0"><dt className="text-v2-muted">מחיר מכירה</dt><dd className="font-bold text-v2-primary-dark"><CurrencyValue value={product.price} /></dd></div>
-                      <div className="min-w-0"><dt className="text-v2-muted">עלות</dt><dd>{costHidden ? 'מוסתר' : <CurrencyValue value={product.cost} />}</dd></div>
+                      {elevated && <div className="min-w-0"><dt className="text-v2-muted">עלות</dt><dd>{costHidden ? 'מוסתר' : <CurrencyValue value={product.cost} />}</dd></div>}
                       <div className="min-w-0"><dt className="text-v2-muted">מיקום</dt><dd className="break-words">{product.location ?? '—'}</dd></div>
                     </dl>
                     <div className="mt-2 flex flex-wrap gap-2">
-                      {canEdit && <button type="button" className="h-10 px-3 rounded-v2-control text-v2-blue font-semibold" onClick={() => setEditing(product)}>פרטים</button>}
+                      {canManage && <button type="button" className="h-10 px-3 rounded-v2-control text-v2-blue font-semibold" onClick={() => setEditing(product)}>פרטים</button>}
                       <button type="button" className="h-10 px-3 rounded-v2-control bg-v2-primary text-white font-semibold inline-flex items-center gap-1 disabled:opacity-40" disabled={product.quantity <= 0} onClick={() => startSale(product)}><ShoppingCart className="h-4 w-4" aria-hidden /> מכירה</button>
                     </div>
                   </li>
@@ -318,7 +325,7 @@ export const InventoryV2: React.FC = () => {
             <table className="w-full min-w-[920px] text-sm">
               <thead className="bg-v2-table-head text-v2-muted">
                 <tr>
-                  {['מוצר', 'מותג', 'מידה', 'מלאי', 'מחיר מכירה', 'עלות', 'מיקום', 'סטטוס', 'פעולות'].map((heading) => (
+                  {(elevated ? ['מוצר', 'מותג', 'מידה', 'מלאי', 'מחיר מכירה', 'עלות', 'מיקום', 'סטטוס', 'פעולות'] : ['מוצר', 'מותג', 'מידה', 'מלאי', 'מחיר מכירה', 'מיקום', 'סטטוס', 'פעולות']).map((heading) => (
                     <th key={heading} className="px-3 py-3 text-right font-semibold">{heading}</th>
                   ))}
                 </tr>
@@ -343,12 +350,12 @@ export const InventoryV2: React.FC = () => {
                       <td className="px-3 py-2.5">{size ? <Bidi>{size}</Bidi> : '—'}</td>
                       <td className={`px-3 py-2.5 font-extrabold ${status.qty}`}>{num0.format(product.quantity)}</td>
                       <td className="px-3 py-2.5 font-bold text-v2-primary-dark"><CurrencyValue value={product.price} /></td>
-                      <td className="px-3 py-2.5">{costHidden ? 'מוסתר' : <CurrencyValue value={product.cost} />}</td>
+                      {elevated && <td className="px-3 py-2.5">{costHidden ? 'מוסתר' : <CurrencyValue value={product.cost} />}</td>}
                       <td className="px-3 py-2.5">{product.location ?? '—'}</td>
                       <td className="px-3 py-2.5"><StatusBadge tone={status.tone}>{status.label}</StatusBadge></td>
                       <td className="px-3 py-2.5">
                         <div className="flex flex-wrap gap-1">
-                          {canEdit && <button type="button" className="h-10 px-3 rounded-v2-control text-v2-blue font-semibold" onClick={() => setEditing(product)}>פרטים</button>}
+                          {canManage && <button type="button" className="h-10 px-3 rounded-v2-control text-v2-blue font-semibold" onClick={() => setEditing(product)}>פרטים</button>}
                           <button type="button" className="h-10 px-3 rounded-v2-control bg-v2-primary text-white font-semibold inline-flex items-center gap-1 disabled:opacity-40" disabled={product.quantity <= 0} onClick={() => startSale(product)}><ShoppingCart className="h-4 w-4" aria-hidden /> מכירה</button>
                         </div>
                       </td>
@@ -370,7 +377,7 @@ export const InventoryV2: React.FC = () => {
         </div>
       </div>}
 
-      {canEdit && (
+      {canManage && (
         <EditProductDialog
           product={editing}
           open={!!editing}

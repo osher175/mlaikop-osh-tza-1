@@ -6,7 +6,7 @@ import { actorForAuthorizedMember, reconstructFromEvidence, HistoricalInventoryR
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-mlaiko-manager-token',
 };
 
 const STATUS: Record<string, number> = {
@@ -29,8 +29,14 @@ Deno.serve(async (request) => {
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const authorization = request.headers.get('Authorization');
   if (!supabaseUrl || !anonKey || !authorization) return json({ error: 'not_authenticated' }, 401);
+  const managerToken = request.headers.get('x-mlaiko-manager-token');
   const userClient = createClient(supabaseUrl, anonKey, {
-    global: { headers: { Authorization: authorization } },
+    global: {
+      headers: {
+        Authorization: authorization,
+        ...(managerToken ? { 'x-mlaiko-manager-token': managerToken } : {}),
+      },
+    },
     auth: { persistSession: false },
   });
   const { data: userData, error: userError } = await userClient.auth.getUser();

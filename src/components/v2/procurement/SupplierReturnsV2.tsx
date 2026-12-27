@@ -7,6 +7,7 @@ import {
 import { supabase } from '@/integrations/supabase/client';
 import { fetchBusinessSuppliers } from '@/hooks/useSuppliers';
 import { useActiveBusiness } from '@/hooks/useActiveBusiness';
+import { attachManagerProductCosts } from '@/lib/v2/managerReads';
 import { Bidi } from '@/components/v2';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -86,9 +87,9 @@ export const SupplierReturnsV2: React.FC = () => {
     enabled: !!activeBusinessId && productSearch.trim().length >= 2,
     queryFn: async () => {
       const term = productSearch.trim().replace(/%/g, '');
-      const { data, error } = await supabase.from('products').select('id, name, barcode, quantity, cost').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(8);
+      const { data, error } = await supabase.from('products').select('id, name, barcode, quantity').eq('business_id', activeBusinessId!).ilike('name', `%${term}%`).limit(8);
       if (error) throw error;
-      return data ?? [];
+      return attachManagerProductCosts(activeBusinessId, data ?? []);
     },
   });
 

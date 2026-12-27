@@ -27,7 +27,7 @@ export const ExpirationAlertsPanel: React.FC = () => {
 
       const { data, error } = await supabase
         .from('products')
-        .select('*')
+        .select('id, name, barcode, quantity, expiration_date, image, location, alert_dismissed')
         .eq('business_id', businessContext.business_id)
         .is('archived_at', null)
         .eq('alert_dismissed', false)

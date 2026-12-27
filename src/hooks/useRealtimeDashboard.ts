@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from './useBusinessAccess';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 const DASHBOARD_QUERY_KEYS = [
   'bi-analytics-real',
@@ -25,7 +26,7 @@ export const useRealtimeDashboard = () => {
 
   useEffect(() => {
     const businessId = businessContext?.business_id;
-    if (!businessId) return;
+    if (!businessId || !managerSessionSnapshot().elevated) return;
 
     const forceRefreshAll = (source: string) => {
       if (debounceRef.current) clearTimeout(debounceRef.current);

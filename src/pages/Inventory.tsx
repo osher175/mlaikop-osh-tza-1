@@ -19,6 +19,7 @@ import { useInventoryProductsPage, useInventoryStockCounts, type StockFilter } f
 import { useCatalogCompletion } from '@/hooks/useCatalogCompletion';
 import type { CatalogFilter } from '@/lib/catalog/tireCatalog';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
+import { useManagerMode } from '@/hooks/useManagerMode';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '@/hooks/use-debounce';
 import { SEARCH_DEBOUNCE_MS, searchInputPending } from '@/lib/v2/inventorySearch';
@@ -49,6 +50,7 @@ const LegacyInventory: React.FC = () => {
   const searchPending = searchInputPending(searchTerm, debouncedSearchTerm);
 
   const { businessContext, isLoading: businessLoading } = useBusinessAccess();
+  const { elevated } = useManagerMode();
 
   // Phase A5.1 — bounded server-side page (search + filter + ordering in Postgres)
   const {
@@ -191,7 +193,7 @@ const LegacyInventory: React.FC = () => {
             businessId={businessContext.business_id}
             search={debouncedSearchTerm}
             pending={searchPending}
-            canWrite={businessContext.user_role !== 'viewer'}
+            canWrite={elevated && businessContext.user_role !== 'viewer'}
             variant="legacy"
           />
         ) : (
@@ -244,7 +246,7 @@ const LegacyInventory: React.FC = () => {
         )}
 
         {/* דיאלוגים */}
-        <EditProductDialog
+        {elevated && <EditProductDialog
           product={editingProduct}
           open={!!editingProduct}
           onOpenChange={(open) => !open && setEditingProduct(null)}
@@ -267,14 +269,14 @@ const LegacyInventory: React.FC = () => {
             const previous = index > 0 ? shownProducts[index - 1] : undefined;
             if (previous) setEditingProduct(previous as Product);
           }}
-        />
+        />}
 
-        <DeleteProductDialog
+        {elevated && <DeleteProductDialog
           product={deletingProduct}
           open={!!deletingProduct}
           onOpenChange={(open) => !open && setDeletingProduct(null)}
           onProductDeleted={handleProductDeleted}
-        />
+        />}
 
         <ProductImageViewer
           product={viewingProductImage}

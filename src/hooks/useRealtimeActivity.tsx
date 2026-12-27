@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from './useBusinessAccess';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 /**
  * Realtime feed for the "Recent activity" widget.
@@ -19,7 +20,7 @@ export const useRealtimeActivity = () => {
 
   useEffect(() => {
     const businessId = businessContext?.business_id;
-    if (!businessId) return;
+    if (!businessId || !managerSessionSnapshot().elevated) return;
 
     const channel = supabase
       .channel(`recent-activity-changes-${businessId}`)

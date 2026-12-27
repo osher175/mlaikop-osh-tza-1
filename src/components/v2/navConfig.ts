@@ -21,7 +21,7 @@ interface Perms {
 }
 
 /** Same permission rules as the legacy Sidebar. */
-export function buildV2Nav(p: Perms): { primary: V2NavItem[]; secondary: V2NavItem[] } {
+export function buildV2Nav(p: Perms, elevated = false): { primary: V2NavItem[]; secondary: V2NavItem[] } {
   if (p.isPlatformAdmin) {
     return {
       primary: [
@@ -32,6 +32,15 @@ export function buildV2Nav(p: Perms): { primary: V2NavItem[]; secondary: V2NavIt
         { key: 'admin-settings', label: 'הגדרות מערכת', icon: Settings, to: '/admin/settings', show: true },
         { key: 'profile', label: 'פרופיל אישי', icon: User, to: '/profile', show: true },
       ],
+      secondary: [],
+    };
+  }
+  if (!elevated) {
+    return {
+      primary: [
+        { key: 'inventory', label: 'מלאי', icon: Package, to: '/inventory', show: p.canViewProducts },
+        { key: 'sales', label: 'מכירה', icon: ShoppingCart, to: '/sale', show: p.canViewProducts },
+      ].filter((item) => item.show),
       secondary: [],
     };
   }

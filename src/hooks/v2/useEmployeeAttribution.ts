@@ -7,6 +7,7 @@ import {
   atomicLegacyCostKnown, employeeAnalytics, rangeToUtc, type AttributedSaleRow, type DayRange, type EmployeeAnalytics,
 } from '@/lib/v2/dashboardMetrics';
 import { employeeDiscountReport, type EmployeeDiscountReport, type StoredDiscountRow } from '@/lib/v2/saleDiscount';
+import { attachManagerActionFinancials } from '@/lib/v2/managerReads';
 
 const PAGE = 1000;
 const MAX_ROWS = 20000;
@@ -58,7 +59,7 @@ async function loadEmployeeAttribution(businessId: string, range: DayRange) {
   for (let offset = 0; offset < MAX_ROWS; offset += PAGE) {
     const page = await supabase
       .from('inventory_actions')
-      .select('id, timestamp, product_id, quantity_changed, sale_total_ils, cost_snapshot_ils, salesperson_employee_id, reference_type, reference_id, list_unit_ils, discount_ils, discount_percent')
+      .select('id, timestamp, product_id, quantity_changed, sale_total_ils, salesperson_employee_id, reference_type, reference_id, list_unit_ils, discount_ils, discount_percent')
       .eq('business_id', businessId)
       .in('action_type', ['remove', 'sale'])
       .not('sale_total_ils', 'is', null)
@@ -69,7 +70,7 @@ async function loadEmployeeAttribution(businessId: string, range: DayRange) {
       .order('timestamp', { ascending: true })
       .range(offset, offset + PAGE - 1);
     if (page.error) throw page.error;
-    const data = page.data ?? [];
+    const data = await attachManagerActionFinancials(businessId, page.data ?? []);
     for (const row of data) {
       rows.push({
         timestamp: row.timestamp,

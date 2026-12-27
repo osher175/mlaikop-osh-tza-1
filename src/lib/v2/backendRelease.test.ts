@@ -99,8 +99,8 @@ assert.equal(quoteDraft([line(null)]).knownProfit, null);
 const sale = readFileSync('src/lib/v2/quickSaleWrite.ts', 'utf8');
 const costStop = sale.indexOf('quoteDraft(draft.lines).costComplete');
 const rpc = sale.indexOf("supabase.rpc('complete_quick_sale'");
-assert.equal(costStop > sale.indexOf('QUICK_SALE_PERSISTENCE_READY'), true);
-assert.equal(costStop < rpc, true);
+assert.equal(costStop, -1);
+assert.equal(rpc > sale.indexOf('QUICK_SALE_PERSISTENCE_READY'), true);
 
 const lifecycle = readFileSync('src/lib/v2/inventoryLifecycle.ts', 'utf8');
 const reserveFlag = lifecycle.indexOf('if (!SUPPLIER_RETURN_RESERVATION_READY) reservationClosed();');

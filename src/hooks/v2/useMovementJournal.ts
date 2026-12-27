@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useActiveBusiness } from '@/hooks/useActiveBusiness';
 import { rangeToUtc, type DayRange } from '@/lib/v2/dashboardMetrics';
 import { asSaleRows, loadQuickSaleFacts } from '@/lib/v2/quickSaleRead';
+import { attachManagerActionFinancials } from '@/lib/v2/managerReads';
 import {
   attachQuickSaleDisplay, employeeScope, isLegacySale, moneyFromSales, movementEmployeeId, toSaleRow,
   type EmployeeScope, type JournalAction, type JournalKind, type JournalMoney, type QuickSaleLineLink, type QuickSaleLink,
@@ -11,7 +12,7 @@ import {
 const PAGE_SIZE = 25;
 const MONEY_PAGE = 1000;
 const MONEY_MAX = 20000;
-const COLUMNS = 'id, timestamp, action_type, product_id, quantity_changed, sale_unit_ils, sale_total_ils, purchase_unit_ils, purchase_total_ils, cost_snapshot_ils, supplier_id, salesperson_employee_id, reference_id, reference_type, reference_meta, notes, is_reversal, reversed_at, reverses_action_id, source, user_id';
+const COLUMNS = 'id, timestamp, action_type, product_id, quantity_changed, sale_unit_ils, sale_total_ils, supplier_id, salesperson_employee_id, reference_id, reference_type, reference_meta, notes, is_reversal, reversed_at, reverses_action_id, source, user_id';
 const PRODUCT_FILTER_LIMIT = 150;
 const SUPPLIER_PAGE = 1000;
 
@@ -67,13 +68,13 @@ function applyScope(query: Filtered, businessId: string, filters: JournalFilters
   }
   if (filters.kind === 'purchase') {
     next = next.in('action_type', ['add', 'purchase']).eq('is_reversal', false);
-    groups.push('purchase_total_ils.not.is.null,purchase_unit_ils.not.is.null,reference_type.eq.purchase_receipt');
+    groups.push('reference_type.eq.purchase_receipt,action_type.eq.purchase');
   }
   if (filters.kind === 'supplier_return') next = next.eq('is_reversal', false).eq('reference_type', 'supplier_return');
   if (filters.kind === 'customer_return') next = next.eq('is_reversal', false).eq('reference_type', 'customer_return');
   if (filters.kind === 'adjustment') {
-    next = next.eq('is_reversal', false).in('action_type', ['add', 'remove', 'purchase', 'sale', 'adjust']).is('sale_total_ils', null).is('purchase_total_ils', null).is('purchase_unit_ils', null);
-    groups.push('reference_type.is.null,reference_type.neq.sale_transaction');
+    next = next.eq('is_reversal', false).in('action_type', ['add', 'remove', 'purchase', 'sale', 'adjust']).is('sale_total_ils', null);
+    groups.push('reference_type.is.null,reference_type.neq.sale_transaction,reference_type.neq.purchase_receipt');
   }
   if (filters.kind === 'other') {
     next = next.eq('is_reversal', false).not('action_type', 'in', '(add,remove,purchase,sale,adjust)');
@@ -184,7 +185,7 @@ export function useMovementJournal(filters: JournalFilters) {
         .range(from, from + PAGE_SIZE - 1);
       const { data, error, count } = await listedPage;
       if (error) throw error;
-      const rows = await linkedQuickSales(businessId, (data ?? []) as JournalAction[]);
+      const rows = await linkedQuickSales(businessId, await attachManagerActionFinancials(businessId, (data ?? []) as JournalAction[]));
       const productSet = [...new Set(rows.map((row) => row.product_id))];
       const supplierSet = [...new Set(rows.flatMap((row) => row.supplier_id ? [row.supplier_id] : []))];
       const employeeSet = [...new Set(rows.flatMap((row) => {
@@ -246,7 +247,7 @@ export function useMovementJournal(filters: JournalFilters) {
           .range(offset, offset + MONEY_PAGE - 1);
         const { data, error } = await query;
         if (error) throw error;
-        const batch = (data ?? []) as JournalAction[];
+        const batch = await attachManagerActionFinancials(businessId, (data ?? []) as JournalAction[]);
         rows.push(...batch.filter(isLegacySale));
         if (batch.length < MONEY_PAGE) {
           const extra = (await loadQuickSaleFacts(businessId, filters.range)).filter((row) => {

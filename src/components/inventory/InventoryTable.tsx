@@ -14,6 +14,7 @@ import { StockApprovalDialog } from '@/components/inventory/StockApprovalDialog'
 import { useStockApprovals } from '@/hooks/useStockApprovals';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useCostVisibility } from '@/hooks/useCostVisibility';
+import { useManagerMode } from '@/hooks/useManagerMode';
 import { useInTransitQuantities, useIncomingSummaries } from '@/hooks/useInTransitQuantities';
 import { catalogStockView, incomingForCatalog } from '@/lib/v2/importIncoming';
 
@@ -61,6 +62,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
   const { businessContext } = useBusinessAccess();
   const { approveStock, isApproving, canSendToSupplier } = useStockApprovals();
   const { hidden: costHidden } = useCostVisibility();
+  const { elevated } = useManagerMode();
 
   // Page-bounded "in transit" overlay (import orders). Only the products on the
   // current page are aggregated server side — no full-catalog scan.
@@ -233,15 +235,15 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
                         <span className="text-gray-600">מיקום: </span>
                         <span className="font-medium">{product.location || '-'}</span>
                       </div>
-                      <div className="truncate">
+                      {elevated && <div className="truncate">
                         <span className="text-gray-600">עלות: </span>
                         <span className="font-medium">
                           {costHidden ? '₪●●●' : `₪${product.cost || '-'}`}
                         </span>
-                      </div>
+                      </div>}
                     </div>
                     
-                    <div className="flex flex-wrap gap-1.5 md:gap-2">
+                    {elevated && <div className="flex flex-wrap gap-1.5 md:gap-2">
                       <Button 
                         size="sm" 
                         variant="outline"
@@ -293,7 +295,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
-                    </div>
+                    </div>}
                   </CardContent>
                 </Card>
               ))}
@@ -339,7 +341,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
                   <th className="text-right p-3 font-medium text-sm min-w-[120px]">קטגוריה</th>
                   <th className="text-right p-3 font-medium text-sm min-w-[80px]">כמות</th>
                   <th className="text-right p-3 font-medium text-sm min-w-[100px]">מחיר</th>
-                  <th className="text-right p-3 font-medium text-sm min-w-[100px]">עלות</th>
+                  {elevated && <th className="text-right p-3 font-medium text-sm min-w-[100px]">עלות</th>}
                   <th className="text-right p-3 font-medium text-sm min-w-[120px] hidden md:table-cell">מיקום</th>
                   <th className="text-right p-3 font-medium text-sm min-w-[100px]">סטטוס</th>
                   <th className="text-right p-3 font-medium text-sm min-w-[150px]">פעולות</th>
@@ -373,11 +375,11 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
                     </td>
 
                     <td className="p-3 text-sm min-w-[100px]">₪{product.price || '-'}</td>
-                    <td className="p-3 text-sm min-w-[100px]">{costHidden ? '₪●●●' : `₪${product.cost || '-'}`}</td>
+                    {elevated && <td className="p-3 text-sm min-w-[100px]">{costHidden ? '₪●●●' : `₪${product.cost || '-'}`}</td>}
                     <td className="p-3 text-sm max-w-[100px] min-w-[120px] truncate hidden md:table-cell">{product.location || '-'}</td>
                     <td className="p-3 min-w-[100px]">{getStatusBadge(product)}</td>
                     <td className="p-3 min-w-[150px]">
-                      <div className="flex gap-1">
+                      {elevated && <div className="flex gap-1">
                         <Button 
                           size="sm" 
                           variant="outline"
@@ -427,7 +429,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = React.memo(({
                         >
                           <Trash2 className="w-3 h-3" />
                         </Button>
-                      </div>
+                      </div>}
                     </td>
                   </tr>
                 ))}

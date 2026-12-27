@@ -10,6 +10,9 @@ import {
 } from '@/lib/catalog/tireCatalog';
 import type { InventoryProduct, StockFilter } from '@/hooks/useInventoryProductsPage';
 import { productMatchesSearch, searchIdentity } from '@/lib/v2/inventorySearch';
+import { OPERATIONAL_PRODUCT_SELECT, projectOperationalProducts } from '@/lib/v2/operationalCatalog';
+import { attachManagerProductCosts } from '@/lib/v2/managerReads';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 const summaryDraft = (row: Awaited<ReturnType<typeof listBusinessSpecs>>[number]): SpecDraft => ({
   ...emptySpec(),
@@ -59,21 +62,25 @@ export const useCatalogCompletion = (
       for (let index = 0; index < ids.length; index += 100) {
         let request = supabase
           .from('products')
-          .select('*, product_categories(name), product_thresholds(low_stock_threshold)')
+          .select(OPERATIONAL_PRODUCT_SELECT)
           .eq('business_id', businessId!)
           .is('archived_at', null)
           .in('id', ids.slice(index, index + 100));
         if (signal) request = request.abortSignal(signal);
         const { data, error } = await request;
         if (error) throw error;
-        rows.push(...((data ?? []) as InventoryProduct[]));
+        rows.push(...(projectOperationalProducts((data ?? []) as Record<string, unknown>[]) as InventoryProduct[]));
       }
       const matched = rows.filter((product) => {
         const threshold = product.product_thresholds?.low_stock_threshold ?? 5;
         return productMatchesSearch(product, search) && stockMatches(product.quantity, threshold, stock);
       }).sort((left, right) => (right.created_at ?? '').localeCompare(left.created_at ?? '') || right.id.localeCompare(left.id));
       const start = (page - 1) * pageSize;
-      return { items: matched.slice(start, start + pageSize), total: matched.length };
+      const pageItems = matched.slice(start, start + pageSize);
+      const items = managerSessionSnapshot().elevated
+        ? await attachManagerProductCosts(businessId, pageItems) as InventoryProduct[]
+        : pageItems;
+      return { items, total: matched.length };
     },
   });
 

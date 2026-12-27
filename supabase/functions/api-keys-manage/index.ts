@@ -5,7 +5,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-mlaiko-manager-token",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -76,10 +76,29 @@ Deno.serve(async (req) => {
     return roleRow?.role === "admin";
   }
 
+  async function assertManagerElevation(bid: string): Promise<boolean> {
+    const token = req.headers.get("x-mlaiko-manager-token");
+    if (!token) return false;
+    const elevated = createClient(SUPABASE_URL, ANON_KEY, {
+      global: {
+        headers: {
+          Authorization: authHeader!,
+          "x-mlaiko-manager-token": token,
+        },
+      },
+      auth: { persistSession: false },
+    });
+    const { data, error } = await elevated.rpc("manager_session_is_valid", {
+      p_business_id: bid,
+    });
+    return !error && data === true;
+  }
+
   try {
     if (action === "list") {
       if (!businessId) return json({ error: "business_id required" }, 400);
       if (!(await assertOwnerOrAdmin(businessId))) return json({ error: "Forbidden" }, 403);
+      if (!(await assertManagerElevation(businessId))) return json({ error: "Manager elevation required" }, 403);
       const { data, error } = await admin
         .from("api_keys")
         .select("id, name, key_prefix, scope, rate_limit_per_min, last_used_at, expires_at, revoked_at, created_at")
@@ -92,6 +111,7 @@ Deno.serve(async (req) => {
     if (action === "create") {
       if (!businessId) return json({ error: "business_id required" }, 400);
       if (!(await assertOwnerOrAdmin(businessId))) return json({ error: "Forbidden" }, 403);
+      if (!(await assertManagerElevation(businessId))) return json({ error: "Manager elevation required" }, 403);
 
       const name = (body.name as string | undefined)?.trim();
       if (!name || name.length > 100) {
@@ -136,6 +156,7 @@ Deno.serve(async (req) => {
         .from("api_keys").select("business_id").eq("id", id).maybeSingle();
       if (!row) return json({ error: "Not found" }, 404);
       if (!(await assertOwnerOrAdmin(row.business_id))) return json({ error: "Forbidden" }, 403);
+      if (!(await assertManagerElevation(row.business_id))) return json({ error: "Manager elevation required" }, 403);
       const { error } = await admin
         .from("api_keys")
         .update({ revoked_at: new Date().toISOString() })
@@ -151,6 +172,7 @@ Deno.serve(async (req) => {
         .from("api_keys").select("business_id").eq("id", id).maybeSingle();
       if (!row) return json({ error: "Not found" }, 404);
       if (!(await assertOwnerOrAdmin(row.business_id))) return json({ error: "Forbidden" }, 403);
+      if (!(await assertManagerElevation(row.business_id))) return json({ error: "Manager elevation required" }, 403);
       const { error } = await admin.from("api_keys").delete().eq("id", id);
       if (error) throw error;
       return json({ ok: true });
@@ -163,6 +185,7 @@ Deno.serve(async (req) => {
         .from("api_keys").select("business_id").eq("id", id).maybeSingle();
       if (!row) return json({ error: "Not found" }, 404);
       if (!(await assertOwnerOrAdmin(row.business_id))) return json({ error: "Forbidden" }, 403);
+      if (!(await assertManagerElevation(row.business_id))) return json({ error: "Manager elevation required" }, 403);
       const { data, error } = await admin
         .from("api_key_usage_log")
         .select("endpoint, method, status_code, ip, created_at")

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { mapItemRow, mapOrderRow, mapPaymentRow } from '@/lib/v2/importDashboardMetrics';
+import { attachManagerImportItemCosts } from '@/lib/v2/managerReads';
 
 export function useImportDashboard() {
   const { businessContext } = useBusinessAccess();
@@ -20,7 +21,7 @@ export function useImportDashboard() {
           .limit(500),
         supabase
           .from('import_order_items')
-          .select('import_order_id, ordered_quantity, received_quantity, supplier_unit_cost, currency_code, product_description, supplier_sku, item_status, brands:brand_id(name)')
+          .select('id, import_order_id, ordered_quantity, received_quantity, currency_code, product_description, supplier_sku, item_status, brands:brand_id(name)')
           .eq('business_id', businessId!)
           .limit(2000),
         supabase
@@ -35,7 +36,7 @@ export function useImportDashboard() {
 
       return {
         orders: (ordersRes.data ?? []).map((row) => mapOrderRow(row as never)),
-        items: (itemsRes.data ?? []).map((row) => mapItemRow(row)),
+        items: (await attachManagerImportItemCosts(businessId, itemsRes.data ?? [])).map((row) => mapItemRow(row)),
         payments: (paymentsRes.data ?? []).map((row) => mapPaymentRow(row)),
       };
     },

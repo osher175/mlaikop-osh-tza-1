@@ -4,6 +4,8 @@ import { useBusinessAccess } from './useBusinessAccess';
 import { useAuth } from './useAuth';
 import type { Database } from '@/integrations/supabase/types';
 import { canKeepPlaceholder, inventoryRpcSearchPlan, searchIdentity } from '@/lib/v2/inventorySearch';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
+import { OPERATIONAL_PRODUCT_SELECT, projectOperationalProducts } from '@/lib/v2/operationalCatalog';
 
 export type InventoryProduct = Database['public']['Tables']['products']['Row'] & {
   product_categories?: { name: string } | null;
@@ -32,30 +34,47 @@ const fetchInventoryRpc = async (
   signal?: AbortSignal,
 ): Promise<PageResult> => {
   const plan = inventoryRpcSearchPlan(search);
+  const elevated = managerSessionSnapshot().elevated;
+  const rpcName = elevated ? 'inventory_products_page' : 'operational_inventory_products_page';
   let request = plan.mode === 'equivalent'
-    ? supabase.rpc('inventory_products_page', {
+    ? supabase.rpc(rpcName as never, {
       p_business_id: businessId,
       p_search: plan.search,
       p_stock_filter: stockFilter,
       p_limit: limit,
       p_offset: offset,
       p_search_terms: plan.terms,
-    })
-    : supabase.rpc('inventory_products_page', {
+    } as never)
+    : supabase.rpc(rpcName as never, {
       p_business_id: businessId,
       p_search: plan.search || null,
       p_stock_filter: stockFilter,
       p_limit: limit,
       p_offset: offset,
-    });
+    } as never);
   if (signal) request = request.abortSignal(signal);
   const { data, error } = await request;
 
+  if (error && !elevated && (error.code === 'PGRST202' || /operational_inventory_products_page/i.test(error.message ?? ''))) {
+    let query = supabase.from('products').select(OPERATIONAL_PRODUCT_SELECT, { count: 'exact' }).eq('business_id', businessId).is('archived_at', null);
+    if (stockFilter === 'inStock') query = query.gt('quantity', 0);
+    if (stockFilter === 'outOfStock') query = query.lte('quantity', 0);
+    const terms = (plan.mode === 'equivalent' ? plan.terms : [plan.search]).map((term) => term.replace(/[%_,]/g, '')).filter(Boolean);
+    if (terms.length) query = query.or(terms.flatMap((term) => [`name.ilike.%${term}%`, `barcode.ilike.%${term}%`, `location.ilike.%${term}%`]).join(','));
+    if (signal) query = query.abortSignal(signal);
+    const fallback = await query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
+    if (fallback.error) throw fallback.error;
+    return {
+      items: projectOperationalProducts((fallback.data ?? []) as Record<string, unknown>[]) as InventoryProduct[],
+      total: fallback.count ?? 0,
+    };
+  }
   if (error) throw error;
 
   const payload = (data ?? {}) as { items?: InventoryProduct[]; total?: number };
+  const items = elevated ? (payload.items ?? []) : projectOperationalProducts(payload.items as Record<string, unknown>[] | undefined) as InventoryProduct[];
   return {
-    items: payload.items ?? [],
+    items,
     total: Number(payload.total ?? 0),
   };
 };
@@ -86,7 +105,7 @@ export const useInventoryProductsPage = (
 
   const searchKey = searchIdentity(search);
   const query = useQuery({
-    queryKey: ['inventory-products-page', businessId, searchKey, stockFilter, page, pageSize],
+    queryKey: ['inventory-products-page', businessId, searchKey, stockFilter, page, pageSize, managerSessionSnapshot().elevated],
     queryFn: async ({ signal }) => {
       if (!businessId) return { items: [], total: 0 } as PageResult;
       return fetchInventoryPage(businessId, search.trim(), stockFilter, pageSize, (page - 1) * pageSize, signal);

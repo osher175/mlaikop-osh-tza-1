@@ -73,7 +73,9 @@ export const useInventoryLogger = () => {
       const { data: product, error: productError } = await supabase
         .from('products')
         .select(`
-          *,
+          id,
+          name,
+          quantity,
           suppliers!supplier_id (
             id,
             name,

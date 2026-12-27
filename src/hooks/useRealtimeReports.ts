@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from './useBusiness';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 const REPORT_QUERY_KEYS = [
   'reports_aggregate',
@@ -21,7 +22,7 @@ export const useRealtimeReports = () => {
 
   useEffect(() => {
     const businessId = business?.id;
-    if (!businessId) return;
+    if (!businessId || !managerSessionSnapshot().elevated) return;
 
     const forceRefreshAll = (source: string) => {
       if (debounceRef.current) clearTimeout(debounceRef.current);

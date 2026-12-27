@@ -4,6 +4,8 @@ import { cn } from '@/lib/utils';
 import { useUserRole } from '@/hooks/useUserRole';
 import mlaikoLogo from '@/assets/mlaiko-logo-full.png';
 import { buildV2Nav, isNavActive, type V2NavItem } from './navConfig';
+import { useManagerMode } from '@/hooks/useManagerMode';
+import { ManagerModeControls } from './ManagerModeControls';
 
 interface Props {
   collapsed?: boolean;
@@ -53,7 +55,8 @@ const NavRow: React.FC<{ item: V2NavItem; collapsed?: boolean; active: boolean; 
 export const SidebarV2: React.FC<Props> = ({ collapsed, onNavigate }) => {
   const { pathname } = useLocation();
   const { permissions } = useUserRole();
-  const { primary, secondary } = buildV2Nav(permissions);
+  const { elevated } = useManagerMode();
+  const { primary, secondary } = buildV2Nav(permissions, elevated || permissions.isPlatformAdmin);
 
   return (
     <div className="h-full flex flex-col bg-v2-surface">
@@ -81,6 +84,7 @@ export const SidebarV2: React.FC<Props> = ({ collapsed, onNavigate }) => {
           </>
         )}
       </nav>
+      {!permissions.isPlatformAdmin && <div className="border-t border-v2-border py-2"><ManagerModeControls compact={collapsed} iconOnly={collapsed} /></div>}
       {!collapsed && <div className="p-4 text-center text-[12px] text-v2-muted border-t border-v2-border">Mlaiko {new Date().getFullYear()} ©</div>}
     </div>
   );

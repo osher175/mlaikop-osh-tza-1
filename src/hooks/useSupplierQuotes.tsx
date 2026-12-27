@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { attachManagerQuotePrices } from '@/lib/v2/managerReads';
+import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 
 export interface SupplierQuote {
   id: string;
@@ -20,6 +22,7 @@ export interface SupplierQuote {
 export const useSupplierQuotes = (requestId?: string) => {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { businessContext } = useBusinessAccess();
 
   const { data: quotes = [], isLoading } = useQuery({
     queryKey: ['supplier-quotes', requestId],
@@ -27,11 +30,11 @@ export const useSupplierQuotes = (requestId?: string) => {
       if (!requestId) return [];
       const { data, error } = await supabase
         .from('supplier_quotes')
-        .select('*, suppliers(name, phone)')
+        .select('id, available, created_at, currency, delivery_time_days, procurement_request_id, quote_source, raw_message, score, supplier_id, suppliers(name, phone)')
         .eq('procurement_request_id', requestId)
         .order('score', { ascending: false, nullsFirst: false });
       if (error) throw error;
-      return data as SupplierQuote[];
+      return await attachManagerQuotePrices(businessContext?.business_id, (data ?? []) as Array<{ id: string }>) as SupplierQuote[];
     },
     enabled: !!requestId,
   });

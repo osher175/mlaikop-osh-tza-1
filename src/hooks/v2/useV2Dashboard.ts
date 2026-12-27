@@ -5,6 +5,7 @@ import { OPEN_STATUSES } from '@/constants/procurement';
 import { atomicLegacyCostKnown, DEFAULT_LOW_STOCK_THRESHOLD, rangeToUtc, type DayRange, type SaleRow } from '@/lib/v2/dashboardMetrics';
 import { QUICK_SALE_PERSISTENCE_READY } from '@/lib/v2/employeeAttribution';
 import { loadQuickSaleFacts } from '@/lib/v2/quickSaleRead';
+import { attachManagerActionFinancials } from '@/lib/v2/managerReads';
 import type { ImportOrderRow } from '@/hooks/useImportOrders';
 
 const PAGE = 1000;
@@ -22,7 +23,7 @@ async function fetchSales(businessId: string, range: DayRange) {
   for (let offset = 0; offset < MAX_ROWS; offset += PAGE) {
     const { data, error } = await supabase
       .from('inventory_actions')
-      .select('timestamp, product_id, quantity_changed, sale_total_ils, cost_snapshot_ils, reference_type')
+      .select('id, timestamp, product_id, quantity_changed, sale_total_ils, reference_type')
       .eq('business_id', businessId)
       .in('action_type', ['remove', 'sale'])
       .not('sale_total_ils', 'is', null)
@@ -33,7 +34,7 @@ async function fetchSales(businessId: string, range: DayRange) {
       .order('timestamp', { ascending: true })
       .range(offset, offset + PAGE - 1);
     if (error) throw error;
-    const page = data ?? [];
+    const page = await attachManagerActionFinancials(businessId, data ?? []);
     rows.push(...page.map((row): SaleRow => ({
       timestamp: row.timestamp,
       product_id: row.product_id,

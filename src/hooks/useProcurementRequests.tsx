@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/use-toast';
+import { attachManagerQuotePrices } from '@/lib/v2/managerReads';
 
 export interface ProcurementRequest {
   id: string;
@@ -83,10 +84,11 @@ export const useProcurementRequests = (statusFilter?: string, searchTerm?: strin
       if (quoteIds.length > 0) {
         const { data: quotesData } = await supabase
           .from('supplier_quotes')
-          .select('id, supplier_id, price_per_unit, suppliers(name)')
+          .select('id, supplier_id, suppliers(name)')
           .in('id', quoteIds);
 
-        (quotesData || []).forEach((q: any) => quoteMap.set(q.id, q));
+        const priced = await attachManagerQuotePrices(businessId, quotesData || []);
+        priced.forEach((q: any) => quoteMap.set(q.id, q));
       }
 
       // Fetch supplier names for pairs in batch

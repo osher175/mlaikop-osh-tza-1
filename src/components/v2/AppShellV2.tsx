@@ -9,6 +9,7 @@ import { useNativeAppShell, useShellScrollRestoration } from '@/lib/v2/nativeApp
 import { useMediaQuery } from './useMediaQuery';
 import { SidebarV2 } from './SidebarV2';
 import { MobileBottomNav, MOBILE_NAV_HEIGHT } from './MobileBottomNav';
+import { ManagerModeControls } from './ManagerModeControls';
 import mlaikoLogo from '@/assets/mlaiko-logo-full.png';
 
 /**
@@ -64,7 +65,8 @@ export const AppShellV2: React.FC<{ children: React.ReactNode }> = ({ children }
             </Sheet>
           )}
           {isDrawer && <img src={mlaikoLogo} alt="Mlaiko" className="h-10 w-10 object-contain shrink-0" />}
-          <div className="ms-auto">
+          <div className="ms-auto flex items-center gap-2">
+            {isDrawer && <ManagerModeControls compact />}
             <Header variant="inline" />
           </div>
         </header>
