@@ -36,6 +36,7 @@ assert.equal(foundation.includes("interval '5 minutes'"), true);
 assert.equal(foundation.includes('manager_pin_set_verified'), true);
 assert.equal(foundation.includes('GRANT EXECUTE ON FUNCTION public.manager_pin_set_verified(uuid, uuid, text) TO service_role;'), true);
 assert.equal(foundation.includes('GRANT EXECUTE ON FUNCTION public.manager_pin_set_verified(uuid, uuid, text) TO authenticated'), false);
+assert.equal(foundation.includes('REVOKE ALL ON FUNCTION public.operational_inventory_row(jsonb) FROM PUBLIC, anon, authenticated;'), true);
 assert.equal(foundation.includes('operational_inventory_products_page'), true);
 assert.equal(foundation.includes('p_search_terms text[]'), true);
 assert.equal(foundation.includes('user_uuid = auth.uid()'), true);
@@ -54,6 +55,9 @@ assert.equal(activate.includes("restrict_browser_select('public.products', ARRAY
 assert.equal(activate.includes('REVOKE SELECT ON TABLE %s FROM %I'), true);
 assert.equal(activate.includes('product_cost_events_select_manager'), true);
 assert.equal(activate.includes('manager_products_browser_write'), true);
+assert.equal(activate.includes('REVOKE ALL ON FUNCTION public.manager_reject_browser_write() FROM PUBLIC, anon, authenticated;'), true);
+assert.equal(verify.includes("has_function_privilege('authenticated', 'public.operational_inventory_row(jsonb)', 'EXECUTE')"), true);
+assert.equal(verify.includes("has_function_privilege('authenticated', 'public.manager_reject_browser_write()', 'EXECUTE')"), true);
 assert.equal(activate.includes('p_search_terms text[]'), true);
 assert.equal(activate.includes('p.archived_at IS NULL'), true);
 assert.equal(activate.includes('manager_mode_restrict'), true);

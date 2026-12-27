@@ -9,7 +9,9 @@ SELECT to_regclass('public.manager_pin_settings') IS NOT NULL AS pin_settings,
 
 SELECT has_function_privilege('authenticated', 'public.manager_pin_set_verified(uuid,uuid,text)', 'EXECUTE') AS authenticated_can_set_pin,
        has_function_privilege('anon', 'public.get_user_business_context(uuid)', 'EXECUTE') AS anon_can_read_context,
-       has_table_privilege('authenticated', 'public.manager_pin_settings', 'SELECT') AS authenticated_can_read_pin_hash;
+       has_table_privilege('authenticated', 'public.manager_pin_settings', 'SELECT') AS authenticated_can_read_pin_hash,
+       has_function_privilege('authenticated', 'public.operational_inventory_row(jsonb)', 'EXECUTE') AS authenticated_can_execute_operational_row,
+       has_function_privilege('authenticated', 'public.manager_reject_browser_write()', 'EXECUTE') AS authenticated_can_execute_browser_write_guard;
 
 SELECT p.proname, pg_get_functiondef(p.oid) LIKE '%manager_session_is_valid%' AS mentions_manager_session,
        pg_get_functiondef(p.oid) LIKE '%operational_inventory_row%' AS strips_operational_cost

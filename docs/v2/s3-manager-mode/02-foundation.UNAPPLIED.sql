@@ -547,7 +547,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.operational_inventory_row(jsonb) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.operational_inventory_row(jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.operational_inventory_products_page(uuid, text, text, integer, integer) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.operational_inventory_products_page(uuid, text, text, integer, integer, text[]) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.operational_inventory_products_page(uuid, text, text, integer, integer) TO authenticated, service_role;

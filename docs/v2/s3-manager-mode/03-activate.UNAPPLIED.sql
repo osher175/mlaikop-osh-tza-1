@@ -3911,6 +3911,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.manager_reject_browser_write() FROM PUBLIC, anon, authenticated;
+
 DROP TRIGGER IF EXISTS manager_products_browser_write ON public.products;
 CREATE TRIGGER manager_products_browser_write
   BEFORE INSERT OR UPDATE OR DELETE ON public.products

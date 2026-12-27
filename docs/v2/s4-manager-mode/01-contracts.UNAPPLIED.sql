@@ -155,7 +155,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.operational_inventory_row(jsonb) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.operational_inventory_row(jsonb) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.manager_require_reader(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.manager_product_costs(uuid, uuid[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.manager_action_financials(uuid, uuid[]) FROM PUBLIC, anon;
