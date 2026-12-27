@@ -9,14 +9,14 @@ DROP TRIGGER IF EXISTS manager_products_browser_write ON public.products;
 DROP TRIGGER IF EXISTS manager_inventory_actions_browser_write ON public.inventory_actions;
 DROP FUNCTION IF EXISTS public.manager_reject_browser_write();
 
-GRANT SELECT (cost) ON public.products TO anon, authenticated;
+GRANT SELECT ON public.products TO anon, authenticated;
 GRANT UPDATE (cost, price, name, barcode) ON public.products TO anon, authenticated;
-GRANT SELECT (cost_snapshot_ils, purchase_unit_ils, purchase_total_ils) ON public.inventory_actions TO anon, authenticated;
-GRANT SELECT (unit_cost_ils, line_cost_ex_vat_ils) ON public.sale_lines TO authenticated;
-GRANT SELECT (known_cost_ex_vat_ils) ON public.sale_transactions TO authenticated;
+GRANT SELECT ON public.inventory_actions TO anon, authenticated;
+GRANT SELECT ON public.sale_lines TO authenticated;
+GRANT SELECT ON public.sale_transactions TO authenticated;
 GRANT SELECT ON public.product_cost_events TO authenticated;
 GRANT SELECT ON public.purchase_orders, public.purchase_order_lines, public.purchase_receipts, public.purchase_receipt_lines TO authenticated;
-GRANT SELECT (total_cost, profit) ON public.sales_cycles TO anon, authenticated;
+GRANT SELECT ON public.sales_cycles TO anon, authenticated;
 
 DROP POLICY IF EXISTS product_cost_events_select_manager ON public.product_cost_events;
 CREATE POLICY product_cost_events_select_member
@@ -3903,25 +3903,6 @@ $function$;
 
 GRANT EXECUTE ON FUNCTION public.get_user_business_context(uuid) TO anon, authenticated, service_role;
 
-DROP FUNCTION IF EXISTS public.operational_inventory_products_page(uuid, text, text, integer, integer, text[]);
-DROP FUNCTION IF EXISTS public.operational_inventory_products_page(uuid, text, text, integer, integer);
-DROP FUNCTION IF EXISTS public.operational_inventory_row(jsonb);
-DROP FUNCTION IF EXISTS public.manager_pin_set_verified(uuid, uuid, text);
-DROP FUNCTION IF EXISTS public.manager_pin_lock(uuid);
-DROP FUNCTION IF EXISTS public.manager_pin_touch(uuid);
-DROP FUNCTION IF EXISTS public.manager_pin_verify(uuid, text);
-DROP FUNCTION IF EXISTS public.manager_pin_status(uuid);
-DROP FUNCTION IF EXISTS public.manager_require_session(uuid);
-DROP FUNCTION IF EXISTS public.has_valid_manager_session(uuid, text);
-DROP FUNCTION IF EXISTS public.manager_session_is_valid(uuid, text);
-DROP FUNCTION IF EXISTS public.manager_token_hash(text);
-DROP FUNCTION IF EXISTS public.manager_request_token();
-DROP FUNCTION IF EXISTS public.manager_auth_session_id();
-
-DROP TABLE IF EXISTS public.manager_pin_sessions;
-DROP TABLE IF EXISTS public.manager_pin_lockouts;
-DROP TABLE IF EXISTS public.manager_pin_settings;
-
 DROP POLICY IF EXISTS manager_mode_restrict ON public.product_cost_events;
 DROP POLICY IF EXISTS manager_mode_restrict ON public.purchase_orders;
 DROP POLICY IF EXISTS manager_mode_restrict ON public.purchase_order_lines;
@@ -3968,10 +3949,111 @@ DROP POLICY IF EXISTS manager_mode_restrict ON public.goods_receipt_lines;
 DROP POLICY IF EXISTS manager_mode_restrict ON public.inventory_lots;
 DROP POLICY IF EXISTS manager_mode_restrict ON public.supplier_quotes;
 DROP POLICY IF EXISTS manager_mode_restrict ON public.procurement_messages;
-GRANT SELECT (unit_cost_ils) ON public.inventory_lots TO authenticated;
-GRANT SELECT (supplier_unit_cost, expected_unit_cost_ils, local_alternative_unit_cost_ils) ON public.import_order_items TO authenticated;
-GRANT SELECT (price_per_unit) ON public.supplier_quotes TO authenticated;
+GRANT SELECT ON public.inventory_lots TO authenticated;
+GRANT SELECT ON public.import_order_items TO authenticated;
+GRANT SELECT ON public.supplier_quotes TO authenticated;
 GRANT EXECUTE ON FUNCTION public.import_order_delete(uuid, text) TO anon, authenticated, service_role;
+
+DROP POLICY IF EXISTS audit_logs_select_manager ON public.audit_logs;
+
+DO $storage$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_select'
+  ) THEN
+    DROP POLICY IF EXISTS import_docs_select ON storage.objects;
+    CREATE POLICY import_docs_select ON storage.objects
+      FOR SELECT TO authenticated
+      USING (
+        bucket_id = 'import-documents'
+        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
+      );
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_insert'
+  ) THEN
+    DROP POLICY IF EXISTS import_docs_insert ON storage.objects;
+    CREATE POLICY import_docs_insert ON storage.objects
+      FOR INSERT TO authenticated
+      WITH CHECK (
+        bucket_id = 'import-documents'
+        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
+      );
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_update'
+  ) THEN
+    DROP POLICY IF EXISTS import_docs_update ON storage.objects;
+    CREATE POLICY import_docs_update ON storage.objects
+      FOR UPDATE TO authenticated
+      USING (
+        bucket_id = 'import-documents'
+        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
+      )
+      WITH CHECK (
+        bucket_id = 'import-documents'
+        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
+      );
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_delete'
+  ) THEN
+    DROP POLICY IF EXISTS import_docs_delete ON storage.objects;
+    CREATE POLICY import_docs_delete ON storage.objects
+      FOR DELETE TO authenticated
+      USING (
+        bucket_id = 'import-documents'
+        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
+      );
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'Members can read own business invoices'
+  ) THEN
+    DROP POLICY IF EXISTS "Members can read own business invoices" ON storage.objects;
+    CREATE POLICY "Members can read own business invoices"
+      ON storage.objects FOR SELECT TO authenticated
+      USING (
+        bucket_id = 'supplier-invoices'
+        AND (
+          EXISTS (
+            SELECT 1 FROM public.businesses b
+            WHERE b.id::text = (storage.foldername(name))[1]
+              AND b.owner_id = auth.uid()
+          )
+          OR EXISTS (
+            SELECT 1 FROM public.user_businesses ub
+            WHERE ub.business_id::text = (storage.foldername(name))[1]
+              AND ub.user_id = auth.uid()
+          )
+        )
+      );
+  END IF;
+END;
+$storage$;
+
+DROP FUNCTION IF EXISTS public.operational_inventory_products_page(uuid, text, text, integer, integer, text[]);
+DROP FUNCTION IF EXISTS public.operational_inventory_products_page(uuid, text, text, integer, integer);
+DROP FUNCTION IF EXISTS public.operational_inventory_row(jsonb);
+DROP FUNCTION IF EXISTS public.manager_pin_set_verified(uuid, uuid, text);
+DROP FUNCTION IF EXISTS public.manager_pin_lock(uuid);
+DROP FUNCTION IF EXISTS public.manager_pin_touch(uuid);
+DROP FUNCTION IF EXISTS public.manager_pin_verify(uuid, text);
+DROP FUNCTION IF EXISTS public.manager_pin_status(uuid);
+DROP FUNCTION IF EXISTS public.manager_require_session(uuid);
+DROP FUNCTION IF EXISTS public.has_valid_manager_session(uuid, text);
+DROP FUNCTION IF EXISTS public.manager_session_is_valid(uuid, text);
+DROP FUNCTION IF EXISTS public.manager_token_hash(text);
+DROP FUNCTION IF EXISTS public.manager_request_token();
+DROP FUNCTION IF EXISTS public.manager_auth_session_id();
+
+DROP TABLE IF EXISTS public.manager_pin_sessions;
+DROP TABLE IF EXISTS public.manager_pin_lockouts;
+DROP TABLE IF EXISTS public.manager_pin_settings;
 
 CREATE OR REPLACE FUNCTION public.save_purchase_order_batch(p_business_id uuid, p_idempotency_key uuid, p_confirm boolean, p_employee_id uuid, p_ordered_on date, p_expected_on date, p_notes text, p_supplier_reference text, p_groups jsonb)
  RETURNS jsonb
@@ -6130,84 +6212,6 @@ $function$
 ;
 
 
-DO $storage$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_select'
-  ) THEN
-    DROP POLICY IF EXISTS import_docs_select ON storage.objects;
-    CREATE POLICY import_docs_select ON storage.objects
-      FOR SELECT TO authenticated
-      USING (
-        bucket_id = 'import-documents'
-        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
-      );
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_insert'
-  ) THEN
-    DROP POLICY IF EXISTS import_docs_insert ON storage.objects;
-    CREATE POLICY import_docs_insert ON storage.objects
-      FOR INSERT TO authenticated
-      WITH CHECK (
-        bucket_id = 'import-documents'
-        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
-      );
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_update'
-  ) THEN
-    DROP POLICY IF EXISTS import_docs_update ON storage.objects;
-    CREATE POLICY import_docs_update ON storage.objects
-      FOR UPDATE TO authenticated
-      USING (
-        bucket_id = 'import-documents'
-        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
-      )
-      WITH CHECK (
-        bucket_id = 'import-documents'
-        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
-      );
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'import_docs_delete'
-  ) THEN
-    DROP POLICY IF EXISTS import_docs_delete ON storage.objects;
-    CREATE POLICY import_docs_delete ON storage.objects
-      FOR DELETE TO authenticated
-      USING (
-        bucket_id = 'import-documents'
-        AND public.can_manage_business_imports(NULLIF(split_part(name, '/', 1), '')::uuid)
-      );
-  END IF;
-  IF EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'storage' AND tablename = 'objects' AND policyname = 'Members can read own business invoices'
-  ) THEN
-    DROP POLICY IF EXISTS "Members can read own business invoices" ON storage.objects;
-    CREATE POLICY "Members can read own business invoices"
-      ON storage.objects FOR SELECT TO authenticated
-      USING (
-        bucket_id = 'supplier-invoices'
-        AND (
-          EXISTS (
-            SELECT 1 FROM public.businesses b
-            WHERE b.id::text = (storage.foldername(name))[1]
-              AND b.owner_id = auth.uid()
-          )
-          OR EXISTS (
-            SELECT 1 FROM public.user_businesses ub
-            WHERE ub.business_id::text = (storage.foldername(name))[1]
-              AND ub.user_id = auth.uid()
-          )
-        )
-      );
-  END IF;
-END;
-$storage$;
+
 
 COMMIT;

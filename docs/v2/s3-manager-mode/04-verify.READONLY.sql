@@ -19,13 +19,11 @@ WHERE n.nspname = 'public'
   AND p.proname IN ('inventory_products_page', 'complete_quick_sale', 'record_legacy_sale', 'search_products')
 ORDER BY p.proname;
 
-SELECT grantee, table_name, column_name, privilege_type
-FROM information_schema.column_privileges
-WHERE table_schema = 'public'
-  AND table_name = 'products'
-  AND column_name = 'cost'
-  AND grantee IN ('anon', 'authenticated')
-ORDER BY grantee, privilege_type;
+SELECT has_column_privilege('anon', 'public.products', 'cost', 'SELECT') AS anon_can_select_cost,
+       has_column_privilege('authenticated', 'public.products', 'cost', 'SELECT') AS authenticated_can_select_cost,
+       has_column_privilege('authenticated', 'public.products', 'name', 'SELECT') AS authenticated_can_select_name,
+       has_column_privilege('authenticated', 'public.sale_lines', 'unit_cost_ils', 'SELECT') AS authenticated_can_select_line_cost,
+       has_column_privilege('authenticated', 'public.sale_transactions', 'known_cost_ex_vat_ils', 'SELECT') AS authenticated_can_select_sale_cost;
 
 SELECT tgname, tgrelid::regclass
 FROM pg_trigger

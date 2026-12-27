@@ -23,6 +23,7 @@ assert.equal(activate.includes('UNAPPLIED'), true);
 assert.equal(rollback.includes('UNAPPLIED'), true);
 assert.equal(preflight.includes('READONLY'), true);
 assert.equal(verify.includes('READONLY'), true);
+assert.equal(verify.includes("has_column_privilege('authenticated', 'public.products', 'cost', 'SELECT')"), true);
 assert.equal(isolated.includes('NOTRUN'), true);
 assert.equal(isolated.includes('Do not run on production'), true);
 
@@ -49,7 +50,8 @@ assert.equal(activate.includes('price override rejected'), true);
 assert.equal(activate.includes('v_price := v_list'), true);
 assert.equal(activate.includes('v_sale_total := round(v_price * p_quantity, 2)'), true);
 assert.equal(activate.includes('manager_require_session'), true);
-assert.equal(activate.includes('REVOKE SELECT (cost) ON public.products FROM anon, authenticated'), true);
+assert.equal(activate.includes("restrict_browser_select('public.products', ARRAY['anon', 'authenticated'], ARRAY['cost'])"), true);
+assert.equal(activate.includes('REVOKE SELECT ON TABLE %s FROM %I'), true);
 assert.equal(activate.includes('product_cost_events_select_manager'), true);
 assert.equal(activate.includes('manager_products_browser_write'), true);
 assert.equal(activate.includes('p_search_terms text[]'), true);
@@ -64,8 +66,10 @@ assert.equal(activate.includes('REVOKE SELECT ON public.purchase_orders'), false
 
 assert.equal(rollback.includes('DROP TABLE IF EXISTS public.manager_pin_settings'), true);
 assert.equal(rollback.includes('CREATE OR REPLACE FUNCTION public.complete_quick_sale'), true);
-assert.equal(rollback.includes('GRANT SELECT (cost) ON public.products TO anon, authenticated'), true);
+assert.equal(rollback.includes('GRANT SELECT ON public.products TO anon, authenticated'), true);
 assert.equal(rollback.includes('DROP POLICY IF EXISTS manager_mode_restrict ON public.import_costs'), true);
+assert.equal(rollback.indexOf('DROP POLICY IF EXISTS manager_mode_restrict ON public.product_cost_events') < rollback.indexOf('DROP FUNCTION IF EXISTS public.manager_session_is_valid'), true);
+assert.equal(rollback.includes('DROP POLICY IF EXISTS audit_logs_select_manager ON public.audit_logs'), true);
 assert.equal(rollback.includes('CREATE OR REPLACE FUNCTION public.save_purchase_order_batch'), true);
 
 assert.equal(publicApi.includes('keyRow.scope && keyRow.scope !== "public"'), true);

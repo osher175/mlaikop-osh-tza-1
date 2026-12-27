@@ -3922,12 +3922,39 @@ CREATE TRIGGER manager_inventory_actions_browser_write
   FOR EACH ROW EXECUTE FUNCTION public.manager_reject_browser_write();
 
 -- Cost and financial columns are not a browser SELECT contract.
-REVOKE SELECT (cost) ON public.products FROM anon, authenticated;
+-- Table-level SELECT is independent of column REVOKE, so browser roles lose
+-- table SELECT and regain SELECT only on the remaining columns.
+CREATE OR REPLACE FUNCTION pg_temp.restrict_browser_select(p_rel regclass, p_roles text[], p_hidden text[])
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_cols text;
+  v_role text;
+BEGIN
+  SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum)
+    INTO v_cols
+  FROM pg_attribute a
+  WHERE a.attrelid = p_rel
+    AND a.attnum > 0
+    AND NOT a.attisdropped
+    AND NOT (a.attname = ANY (p_hidden));
+  IF v_cols IS NULL THEN
+    RAISE EXCEPTION 'no selectable columns remain on %', p_rel;
+  END IF;
+  FOREACH v_role IN ARRAY p_roles LOOP
+    EXECUTE format('REVOKE SELECT ON TABLE %s FROM %I', p_rel, v_role);
+    EXECUTE format('GRANT SELECT (%s) ON TABLE %s TO %I', v_cols, p_rel, v_role);
+  END LOOP;
+END;
+$$;
+
+SELECT pg_temp.restrict_browser_select('public.products', ARRAY['anon', 'authenticated'], ARRAY['cost']);
 REVOKE UPDATE (cost, price, name, barcode) ON public.products FROM anon, authenticated;
-REVOKE SELECT (cost_snapshot_ils, purchase_unit_ils, purchase_total_ils) ON public.inventory_actions FROM anon, authenticated;
-REVOKE SELECT (unit_cost_ils, line_cost_ex_vat_ils) ON public.sale_lines FROM authenticated;
-REVOKE SELECT (known_cost_ex_vat_ils) ON public.sale_transactions FROM authenticated;
-REVOKE SELECT (total_cost, profit) ON public.sales_cycles FROM anon, authenticated;
+SELECT pg_temp.restrict_browser_select('public.inventory_actions', ARRAY['anon', 'authenticated'], ARRAY['cost_snapshot_ils', 'purchase_unit_ils', 'purchase_total_ils']);
+SELECT pg_temp.restrict_browser_select('public.sale_lines', ARRAY['authenticated'], ARRAY['unit_cost_ils', 'line_cost_ex_vat_ils']);
+SELECT pg_temp.restrict_browser_select('public.sale_transactions', ARRAY['authenticated'], ARRAY['known_cost_ex_vat_ils']);
+SELECT pg_temp.restrict_browser_select('public.sales_cycles', ARRAY['anon', 'authenticated'], ARRAY['total_cost', 'profit']);
 
 DROP POLICY IF EXISTS product_cost_events_select_member ON public.product_cost_events;
 CREATE POLICY product_cost_events_select_manager
@@ -6917,9 +6944,9 @@ CREATE POLICY manager_mode_restrict
     )
   );
 
-REVOKE SELECT (unit_cost_ils) ON public.inventory_lots FROM authenticated;
-REVOKE SELECT (supplier_unit_cost, expected_unit_cost_ils, local_alternative_unit_cost_ils) ON public.import_order_items FROM authenticated;
-REVOKE SELECT (price_per_unit) ON public.supplier_quotes FROM authenticated;
+SELECT pg_temp.restrict_browser_select('public.inventory_lots', ARRAY['authenticated'], ARRAY['unit_cost_ils']);
+SELECT pg_temp.restrict_browser_select('public.import_order_items', ARRAY['authenticated'], ARRAY['supplier_unit_cost', 'expected_unit_cost_ils', 'local_alternative_unit_cost_ils']);
+SELECT pg_temp.restrict_browser_select('public.supplier_quotes', ARRAY['authenticated'], ARRAY['price_per_unit']);
 
 REVOKE EXECUTE ON FUNCTION public.import_order_delete(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.import_order_delete(uuid, text) TO authenticated, service_role;
