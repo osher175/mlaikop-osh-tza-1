@@ -5005,6 +5005,20 @@ export type Database = {
       }
       can_business_write: { Args: { p_business_id: string }; Returns: boolean }
       can_verify_product_tire_spec: { Args: { p_business_id: string }; Returns: boolean }
+      manager_save_product_editor: {
+        Args: {
+          p_business_id: string
+          p_product_id: string
+          p_product?: Json
+          p_expected_brand_id?: string | null
+          p_spec?: Json | null
+          p_expected_spec_updated_at?: string | null
+          p_low_stock_threshold?: number | null
+          p_technical_verification?: string | null
+          p_performance_verification?: string | null
+        }
+        Returns: Json
+      }
       catalog_set_product_manufacturer: {
         Args: { p_business_id: string; p_product_id: string; p_brand_id: string | null }
         Returns: undefined

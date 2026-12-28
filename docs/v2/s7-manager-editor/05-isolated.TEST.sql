@@ -1,0 +1,33 @@
+-- Isolated database only. Do not run on production.
+-- S7 manager editor verification checklist and executable assertions.
+-- HTTP session tests live beside this package and run only against zijzwvkpjaxvdbvpcfow.
+
+-- 1. Run 01-preflight.READONLY.sql.
+-- 2. Apply 02-migration.UNAPPLIED.sql on the isolated copy only.
+-- 3. Run 03-verify.READONLY.sql and confirm:
+--    - editor RPC is present and requires manager_require_session
+--    - manufacturer, confirmation, and registration RPCs require manager_require_session
+--    - PT409 remains on manufacturer and confirmation guards
+--    - authenticated SELECT remains on specs and thresholds
+--    - authenticated INSERT/UPDATE/DELETE is revoked on specs and thresholds
+--    - products table UPDATE and cost/name/price/barcode/quantity UPDATE stay revoked
+--    - complete_quick_sale, execute_inventory_transaction, and set_product_purchase_cost stay executable
+-- 4. Valid manager session:
+--    - save product details and manufacturer on a product without tire specs
+--    - save manufacturer, technical specifications, and performance ratings on a product with tire specs
+--    - Save and Save & Next both persist through the same RPC
+--    - purchase cost uses set_product_purchase_cost
+--    - threshold upsert succeeds
+--    - technical and performance confirmation succeed
+-- 5. Missing manager session: editor RPC, manufacturer RPC, confirmation RPCs, and registration RPCs fail with 42501.
+-- 6. Expired manager session: the same token fails closed.
+-- 7. Cross-business access: a manager session for business A cannot save a product that belongs to business B.
+-- 8. Direct browser writes stay closed:
+--    - products.update fails
+--    - product_tire_specs insert/update/delete fails
+--    - product_thresholds upsert fails
+-- 9. Failed editor saves leave no partial catalog updates.
+-- 10. Employee complete_quick_sale still succeeds without a manager session.
+-- 11. Apply 04-rollback.UNAPPLIED.sql only if the isolated correction must be reversed.
+
+SELECT 's7-isolated-checklist' AS status;

@@ -6,12 +6,11 @@ import {
   booleanToTri,
   buildSpecWrite,
   catalogErrorMessage,
-  draftForOutsideWrite,
   concurrencyTokenAfterFailure,
   emptySpec,
-  isStale,
   needsReconcile,
   SAVE_STAGE_BUDGET_MS,
+  specSnapshot,
   type Applicability,
   type SpecDraft,
   type VerificationState,
@@ -222,6 +221,47 @@ export const runBudgeted = async <T>(run: (signal: AbortSignal) => Promise<T>): 
   }
 };
 
+export type EditorSaveResult = {
+  product_id: string;
+  brand_id: string | null;
+  spec: SpecRow | null;
+  low_stock_threshold: number | null;
+};
+
+export const saveProductEditor = async (input: {
+  businessId: string;
+  productId: string;
+  product?: Record<string, string | number | boolean | null>;
+  expectedBrandId?: string | null;
+  spec?: Record<string, string | number | boolean | string[] | null> | null;
+  expectedSpecUpdatedAt?: string | null;
+  lowStockThreshold?: number | null;
+  technicalVerification?: 'partial' | 'verified' | null;
+  performanceVerification?: 'partial' | 'verified' | null;
+  signal?: AbortSignal;
+}): Promise<EditorSaveResult> => {
+  const { data, error } = await supabase.rpc('manager_save_product_editor', {
+    p_business_id: input.businessId,
+    p_product_id: input.productId,
+    p_product: input.product ?? {},
+    p_expected_brand_id: input.expectedBrandId ?? null,
+    p_spec: input.spec ?? null,
+    p_expected_spec_updated_at: input.expectedSpecUpdatedAt ?? null,
+    p_low_stock_threshold: input.lowStockThreshold ?? null,
+    p_technical_verification: input.technicalVerification ?? null,
+    p_performance_verification: input.performanceVerification ?? null,
+  }).abortSignal(input.signal ?? new AbortController().signal);
+  rawCatalogError(error);
+  const row = data && typeof data === 'object' ? data as Record<string, unknown> : null;
+  if (!row || typeof row.product_id !== 'string') throw new Error('השמירה לא החזירה אישור מהשרת.');
+  return {
+    product_id: row.product_id,
+    brand_id: typeof row.brand_id === 'string' ? row.brand_id : null,
+    spec: row.spec && typeof row.spec === 'object' ? row.spec as SpecRow : null,
+    low_stock_threshold: typeof row.low_stock_threshold === 'number' ? row.low_stock_threshold : null,
+  };
+};
+
 const persistColumns = async (
   businessId: string,
   productId: string,
@@ -230,30 +270,17 @@ const persistColumns = async (
   signal?: AbortSignal,
 ) => {
   const write = buildSpecWrite(previous ?? emptySpec(), next);
-  if (!previous) {
-    const { data, error } = await supabase
-      .from('product_tire_specs')
-      .insert({ product_id: productId, business_id: businessId, ...write.columns })
-      .select('*')
-      .abortSignal(signal ?? new AbortController().signal)
-      .single();
-    if (error) throw new Error(catalogErrorMessage(error));
-    return draftFromRow(data);
-  }
-  if (!write.changed) return previous;
-  if (!previous.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  const { data, error } = await supabase
-    .from('product_tire_specs')
-    .update(write.columns)
-    .eq('business_id', businessId)
-    .eq('product_id', productId)
-    .eq('updated_at', previous.updatedAt)
-    .select('*')
-    .abortSignal(signal ?? new AbortController().signal);
-  if (error) throw new Error(catalogErrorMessage(error));
-  const row = data?.[0];
-  if (!row) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  return draftFromRow(row);
+  if (previous && !write.changed) return previous;
+  if (previous && !previous.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
+  const saved = await saveProductEditor({
+    businessId,
+    productId,
+    spec: previous ? write.columns : specSnapshot(next),
+    expectedSpecUpdatedAt: previous?.updatedAt ?? null,
+    signal,
+  });
+  if (!saved.spec) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
+  return draftFromRow(saved.spec);
 };
 
 export const saveTireSpec = async (
@@ -271,50 +298,27 @@ export const confirmTechnicalSpec = async (
   next: SpecDraft,
   state: 'partial' | 'verified',
 ) => {
-  const baseline = previous ?? emptySpec();
-  const outside = draftForOutsideWrite(baseline, next);
-  const outsideWrite = buildSpecWrite(baseline, outside);
-  const saved = !previous || outsideWrite.changed
-    ? await runBudgeted((signal) => persistColumns(businessId, productId, previous, outside, signal))
-    : previous;
-  const fresh = await loadTireSpec(businessId, productId);
-  if (!fresh || isStale(saved.updatedAt, fresh.updatedAt)) {
-    throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  }
-  if (!fresh.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
   try {
-    await runBudgeted(async (signal) => {
-      const { error } = await supabase.rpc('confirm_product_tire_specification_at', {
-        p_business_id: businessId,
-        p_product_id: productId,
-        p_tire_model_id: next.tireModelId,
-        p_width_mm: next.widthMm,
-        p_aspect_ratio: next.aspectRatio,
-        p_rim_inch: next.rimInch,
-        p_construction: next.construction,
-        p_load_index: next.loadIndex,
-        p_speed_rating: next.speedRating,
-        p_extra_load: next.extraLoad === 'yes' ? true : next.extraLoad === 'no' ? false : null,
-        p_run_flat: next.runFlat === 'yes' ? true : next.runFlat === 'no' ? false : null,
-        p_acoustic_foam: next.acousticFoam === 'yes' ? true : next.acousticFoam === 'no' ? false : null,
-        p_oem_homologation: next.oemHomologation,
-        p_verification_state: state,
-        p_expected_updated_at: fresh.updatedAt,
-      }).abortSignal(signal);
-      rawCatalogError(error);
-    });
+    await runBudgeted((signal) => saveProductEditor({
+      businessId,
+      productId,
+      spec: specSnapshot(next),
+      expectedSpecUpdatedAt: previous?.updatedAt ?? null,
+      technicalVerification: state,
+      signal,
+    }));
   } catch (error) {
     if (needsReconcile(error)) {
       const current = await loadTireSpec(businessId, productId).catch(() => null);
       if (
         current
         && current.updatedAt
-        && current.updatedAt !== fresh.updatedAt
+        && current.updatedAt !== (previous?.updatedAt ?? null)
         && acceptedTechnicalConfirmation(current, state)
       ) return current;
       throw error instanceof Error ? error : new Error('catalog request timed out');
     }
-    throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+    throw await confirmationFailure(businessId, productId, previous?.updatedAt ?? null, catalogErrorMessage(error));
   }
   const confirmed = await loadTireSpec(businessId, productId);
   if (!acceptedTechnicalConfirmation(confirmed, state)) {
@@ -330,33 +334,15 @@ export const confirmPerformanceSpec = async (
   next: SpecDraft,
   state: 'partial' | 'verified',
 ) => {
-  const saved = await runBudgeted((signal) => persistColumns(businessId, productId, previous, next, signal));
-  const fresh = await loadTireSpec(businessId, productId);
-  if (!fresh || isStale(saved.updatedAt, fresh.updatedAt)) {
-    throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
-  }
-  if (!fresh.updatedAt) throw new Error('המפרט השתנה בינתיים. רעננו את המוצר לפני שמירה.');
   try {
-    await runBudgeted(async (signal) => {
-      const { error } = await supabase.rpc('confirm_product_tire_performance_at', {
-        p_business_id: businessId,
-        p_product_id: productId,
-        p_wet_grip_class: fresh.wetGrip,
-        p_fuel_efficiency_class: fresh.fuel,
-        p_external_noise_db: fresh.noiseDb,
-        p_external_noise_class: fresh.noiseClass,
-        p_eu_label_applicability: fresh.euApplicability,
-        p_eu_label_evidence: fresh.euEvidence,
-        p_utqg_traction: fresh.utqgTraction,
-        p_utqg_temperature: fresh.utqgTemperature,
-        p_utqg_treadwear: fresh.utqgTreadwear,
-        p_utqg_applicability: fresh.utqgApplicability,
-        p_utqg_sidewall_evidence: fresh.utqgEvidence,
-        p_performance_verification_state: state,
-        p_expected_updated_at: fresh.updatedAt,
-      }).abortSignal(signal);
-      rawCatalogError(error);
-    });
+    await runBudgeted((signal) => saveProductEditor({
+      businessId,
+      productId,
+      spec: specSnapshot(next),
+      expectedSpecUpdatedAt: previous?.updatedAt ?? null,
+      performanceVerification: state,
+      signal,
+    }));
   } catch (error) {
     if (needsReconcile(error)) {
       const current = await loadTireSpec(businessId, productId).catch(() => null);
@@ -364,12 +350,12 @@ export const confirmPerformanceSpec = async (
         current
         && current.performanceState === state
         && current.updatedAt
-        && current.updatedAt !== fresh.updatedAt
+        && current.updatedAt !== (previous?.updatedAt ?? null)
         && current.performanceVerifiedAt
       ) return current;
       throw error instanceof Error ? error : new Error('catalog request timed out');
     }
-    throw await confirmationFailure(businessId, productId, saved.updatedAt, catalogErrorMessage(error));
+    throw await confirmationFailure(businessId, productId, previous?.updatedAt ?? null, catalogErrorMessage(error));
   }
   const confirmed = await loadTireSpec(businessId, productId);
   if (!confirmed || confirmed.performanceState !== state || !confirmed.performanceVerifiedAt) {
@@ -385,17 +371,14 @@ export const setProductManufacturer = async (
   specExists: boolean,
   expectedBrandId: string | null,
 ) => {
-  if (!specExists) return 'direct' as const;
-  await runBudgeted(async (signal) => {
-    const { error } = await supabase.rpc('catalog_set_product_manufacturer_at', {
-      p_business_id: businessId,
-      p_product_id: productId,
-      p_brand_id: brandId,
-      p_expected_brand_id: expectedBrandId,
-    }).abortSignal(signal);
-    rawCatalogError(error);
-  });
-  return 'rpc' as const;
+  await runBudgeted((signal) => saveProductEditor({
+    businessId,
+    productId,
+    product: { brand_id: brandId },
+    expectedBrandId,
+    signal,
+  }));
+  return specExists ? 'rpc' as const : 'editor' as const;
 };
 
 export const loadProductEditorFields = async (businessId: string, productId: string) => {

@@ -20,7 +20,6 @@ import { TireProductEditor, type EditorTab } from '@/components/inventory/catalo
 import {
   canVerifyTechnical,
   confirmPerformanceSpec,
-  confirmTechnicalSpec,
   loadActorName,
   loadManufacturers,
   loadModelsForBrand,
@@ -30,10 +29,9 @@ import {
   loadProductBrandId,
   loadProductEditorFields,
   runBudgeted,
-  saveTireSpec,
-  setProductManufacturer,
+  saveProductEditor,
 } from '@/lib/catalog/tireCatalogApi';
-import { CATALOG_CONFLICT_MESSAGE, SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, catalogSaveDecision, completedStage, conflictSavedLabels, decideUncertainFollowUp, editorSessionReset, emptySpec, incompatibleModelPatch, initialCatalogConflictSession, isDefinitiveConflict, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, saveCompletion, planTechnicalVerification, productMetadataPatch, recordCatalogConflict, reconcilePersistedBrand, refreshCatalogConflict, registeredModelPatch, registrationErrorMessage, reopenCatalogProduct, reuseOperationKey, sameBrand, skippedStage, specConflicts, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
+import { CATALOG_CONFLICT_MESSAGE, SAVE_OUTCOME_MESSAGE, beginSave, buildSpecWrite, catalogErrorMessage, catalogLoadMessage, catalogSaveDecision, completedStage, conflictSavedLabels, decideUncertainFollowUp, editorSessionReset, emptySpec, incompatibleModelPatch, initialCatalogConflictSession, isDefinitiveConflict, keepTechnicalInspection, mayStillBeRunning, needsReconcile, planEditorSave, saveCompletion, planTechnicalVerification, productMetadataPatch, recordCatalogConflict, refreshCatalogConflict, registeredModelPatch, registrationErrorMessage, reopenCatalogProduct, reuseOperationKey, sameBrand, skippedStage, specConflicts, specSnapshot, thresholdWriteNeeded, UNCERTAIN_OVERLAP_MS, validateSpec, withRegisteredManufacturer, type SpecDraft, type StageTiming } from '@/lib/catalog/tireCatalog';
 import { useCategories } from '@/hooks/useCategories';
 import { useAuth } from '@/hooks/useAuth';
 import { useUserRole } from '@/hooks/useUserRole';
@@ -138,7 +136,7 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
   const uncertainHoldRef = useRef<{
     at: number;
     productId: string;
-    kind: 'product' | 'threshold' | 'manufacturer' | 'spec' | 'technical_confirmation' | 'performance';
+    kind: 'product' | 'threshold' | 'manufacturer' | 'spec' | 'technical_confirmation' | 'performance' | 'editor';
     brandId?: string | null;
     state?: 'partial' | 'verified';
   } | null>(null);
@@ -407,8 +405,10 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
           const spec = await loadTireSpec(actingBusinessId, product.id).catch(() => null);
           reconciledSpec = spec;
           read = spec ? (buildSpecWrite(spec, draftForPlan).changed ? 'previous' : 'applied') : 'unknown';
-        } else if (hold.kind === 'product') {
+        } else if (hold.kind === 'product' || hold.kind === 'editor') {
           const row = await loadProductEditorFields(actingBusinessId, product.id).catch(() => null);
+          const spec = draftForPlan ? await loadTireSpec(actingBusinessId, product.id).catch(() => null) : null;
+          if (spec) reconciledSpec = spec;
           if (row) {
             const pending = productMetadataPatch({
               name: row.name, barcode: row.barcode, price: row.price, cost: row.cost, location: row.location,
@@ -419,14 +419,18 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
               location: formData.location, expirationDate: formData.expiration_date, image: formData.image,
               categoryId: formData.product_category_id, whatsapp: formData.enable_whatsapp_supplier_notification,
             }, resolvedCost);
-            read = Object.keys(pending).length === 0 ? 'applied' : 'previous';
+            if (plan.metadataOmitsCost) delete pending.cost;
+            const brandOk = sameBrand(row.brand_id, formData.brandId);
+            const specOk = !draftForPlan || (spec != null && !buildSpecWrite(spec, draftForPlan).changed);
+            const verificationOk = !hold.state || Boolean(spec && spec.verificationState === hold.state && spec.verifiedAt && spec.verifiedBy);
+            read = Object.keys(pending).length === 0 && brandOk && specOk && verificationOk ? 'applied' : 'previous';
           }
         }
         const decision = decideUncertainFollowUp(read, hold.at, Date.now());
         if (decision === 'hold') {
           if (reconciledSpec) setPersistedSpec(reconciledSpec);
           if (hold.kind !== 'performance') {
-            const heldStage = hold.kind === 'threshold' ? 'threshold' : hold.kind === 'product' ? 'product' : hold.kind === 'manufacturer' ? 'manufacturer' : hold.kind === 'spec' ? 'spec' : 'technical_confirmation';
+            const heldStage = hold.kind === 'threshold' ? 'threshold' : hold.kind === 'product' || hold.kind === 'editor' ? 'product' : hold.kind === 'manufacturer' ? 'manufacturer' : hold.kind === 'spec' ? 'spec' : 'technical_confirmation';
             timings.push(completedStage(heldStage, hold.at, 'held'));
           }
           toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'הפעולה הקודמת עדיין לא הוכרעה. לא נשלחה בקשה נוספת.' });
@@ -605,29 +609,105 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
         return false as const;
       };
 
-      if (!catalogPlan.updateProduct) timings.push(skippedStage('product'));
-      else {
-        const productStarted = Date.now();
-        const metadata = { ...catalogPlan.productPatch, updated_at: new Date().toISOString() };
+      let verificationResult: 'verified' | 'partial' | null = adoptedVerification;
+      if (verificationPlan.outcome === 'unauthorized' || verificationPlan.outcome === 'not_allowed') {
+        timings.push(skippedStage('technical_confirmation'));
+        toast({
+          title: persisted.length || stockPosted ? SAVE_OUTCOME_MESSAGE.verificationFailed : 'האימות לא נשמר',
+          description: verificationPlan.outcome === 'unauthorized'
+            ? 'אין הרשאה לפעולה הזו.'
+            : blockingConflict
+              ? 'יש סתירה במפרט. היא לא יושבה אוטומטית.'
+              : 'אי אפשר לאמת מפרט ריק.',
+          variant: 'destructive',
+        });
+        if (persisted.length || stockPosted) onProductUpdated();
+        return false;
+      }
+
+      const catalogNeeded = catalogPlan.updateProduct
+        || catalogPlan.saveThreshold
+        || catalogPlan.manufacturerRpc
+        || catalogPlan.saveSpec
+        || Boolean(catalogPlan.technicalVerification)
+        || Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id');
+      if (!catalogNeeded) {
+        timings.push(skippedStage('product'));
+        timings.push(skippedStage('threshold'));
+        timings.push(skippedStage('manufacturer'));
+        timings.push(skippedStage('spec'));
+        timings.push(skippedStage('technical_confirmation'));
+      } else {
+        if (catalogPlan.saveSpec || catalogPlan.technicalVerification) {
+          if (!draft) throw new Error('המפרט חסר. המוצר לא נשמר.');
+          const validation = validateSpec(draft);
+          if (validation) throw new Error(validation);
+          const modelBrand = models.find((model) => model.id === draft.tireModelId)?.brandId ?? null;
+          const blocking = specConflicts(draft, modelBrand, catalogPlan.requestedBrandId)
+            .some((conflict) => conflict.code === 'oem_text' || conflict.code === 'cross_manufacturer');
+          if (blocking) throw new Error('יש סתירה במפרט. היא לא יושבה אוטומטית.');
+        }
+        const editorStarted = Date.now();
+        const productPayload = { ...catalogPlan.productPatch };
+        if (catalogPlan.manufacturerRpc || Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id')) {
+          productPayload.brand_id = catalogPlan.requestedBrandId;
+        }
         try {
-          await runBudgeted(async (signal) => {
-            const { error: productError } = await supabase
-              .from('products')
-              .update(metadata)
-              .eq('id', product.id)
-              .eq('business_id', actingBusinessId)
-              .abortSignal(signal);
-            if (productError) throw new Error(`${productError.code ?? ''} ${productError.message}`.trim());
-          });
-          if (Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id')) {
-            expectedBrandRef.current = catalogPlan.requestedBrandId;
+          const saved = await runBudgeted((signal) => saveProductEditor({
+            businessId: actingBusinessId,
+            productId: product.id,
+            product: productPayload,
+            expectedBrandId: catalogPlan.expectedBrandId,
+            spec: draft && (catalogPlan.saveSpec || catalogPlan.technicalVerification) ? specSnapshot(draft) : null,
+            expectedSpecUpdatedAt: previousSpec?.updatedAt ?? null,
+            lowStockThreshold: catalogPlan.saveThreshold ? formData.low_stock_threshold : null,
+            technicalVerification: catalogPlan.technicalVerification,
+            signal,
+          }));
+          if (Object.prototype.hasOwnProperty.call(productPayload, 'brand_id')) {
+            expectedBrandRef.current = saved.brand_id;
           }
-          timings.push(completedStage('product', productStarted));
-          persisted.push('פרטי המוצר');
+          if (catalogPlan.saveThreshold) {
+            thresholdLoadedRef.current = formData.low_stock_threshold;
+            thresholdHydratedRef.current = formData.low_stock_threshold;
+          }
+          if (saved.spec) {
+            const nextSpec = await loadTireSpec(actingBusinessId, product.id);
+            if (nextSpec) {
+              setPersistedSpec(nextSpec);
+              setSpec(nextSpec);
+              if (catalogPlan.technicalVerification) {
+                if (nextSpec.verificationState !== catalogPlan.technicalVerification || !nextSpec.verifiedAt || !nextSpec.verifiedBy) {
+                  throw new Error('האימות לא נרשם בשרת.');
+                }
+                setCheckedTechnical(false);
+                technicalIntentRef.current = false;
+                technicalClearedRef.current = false;
+                setActorName(await loadActorName(nextSpec.verifiedBy));
+                verificationResult = nextSpec.verificationState;
+              }
+            }
+          }
+          timings.push(completedStage('product', editorStarted));
+          if (catalogPlan.updateProduct) persisted.push('פרטי המוצר');
+          if (catalogPlan.saveThreshold) persisted.push('סף המלאי');
+          if (catalogPlan.manufacturerRpc || Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id')) persisted.push('היצרן');
+          if (catalogPlan.saveSpec) persisted.push('מפרט הצמיג');
+          if (catalogPlan.technicalVerification) persisted.push('אימות טכני');
         } catch (error) {
+          if (isDefinitiveConflict(error)) {
+            const saved = conflictSavedLabels(persisted, stockPosted);
+            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'השמירה לא הושלמה.', catalogPlan.technicalVerification ? 'verification' : 'save');
+            conflictSessionRef.current = reported.session;
+            timings.push(completedStage('product', editorStarted, 'failed'));
+            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
+            if (saved.length) onProductUpdated();
+            return false;
+          }
           let applied = false;
           if (needsReconcile(error)) {
             const reloaded = await loadProductEditorFields(actingBusinessId, product.id).catch(() => null);
+            const reloadedSpec = draft ? await loadTireSpec(actingBusinessId, product.id).catch(() => null) : null;
             if (reloaded) {
               const pending = productMetadataPatch(
                 {
@@ -655,240 +735,41 @@ export const EditProductDialog: React.FC<EditProductDialogProps> = ({
                 resolvedCost,
               );
               if (plan.metadataOmitsCost) delete pending.cost;
-              for (const key of Object.keys(pending)) {
-                if (!Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, key)) delete pending[key];
-              }
-              const brandOk = !Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id')
-                || sameBrand(reloaded.brand_id, catalogPlan.requestedBrandId);
-              applied = Object.keys(pending).length === 0 && brandOk;
-              if (applied && Object.prototype.hasOwnProperty.call(catalogPlan.productPatch, 'brand_id')) {
-                expectedBrandRef.current = catalogPlan.requestedBrandId;
+              const brandOk = sameBrand(reloaded.brand_id, catalogPlan.requestedBrandId);
+              const specOk = !draft || (reloadedSpec != null && !buildSpecWrite(reloadedSpec, draft).changed);
+              const verificationOk = !catalogPlan.technicalVerification
+                || Boolean(reloadedSpec && reloadedSpec.verificationState === catalogPlan.technicalVerification && reloadedSpec.verifiedAt && reloadedSpec.verifiedBy);
+              applied = Object.keys(pending).length === 0 && brandOk && specOk && verificationOk;
+              if (applied) {
+                expectedBrandRef.current = reloaded.brand_id;
+                if (reloadedSpec) {
+                  setPersistedSpec(reloadedSpec);
+                  setSpec(reloadedSpec);
+                }
+                if (catalogPlan.technicalVerification && reloadedSpec) {
+                  setCheckedTechnical(false);
+                  verificationResult = reloadedSpec.verificationState;
+                }
               }
             }
           }
           if (!applied) {
-            timings.push(completedStage('product', productStarted, mayStillBeRunning(error) ? 'held' : 'failed'));
+            timings.push(completedStage('product', editorStarted, mayStillBeRunning(error) ? 'held' : 'failed'));
             if (mayStillBeRunning(error)) {
-              uncertainHoldRef.current = { at: Date.now(), productId: product.id, kind: 'product' };
-              toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'פרטי המוצר לא אושרו. לא נשלחה כתיבה נוספת.' });
+              uncertainHoldRef.current = {
+                at: Date.now(),
+                productId: product.id,
+                kind: 'editor',
+                brandId: catalogPlan.requestedBrandId,
+                state: catalogPlan.technicalVerification ?? undefined,
+              };
+              toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'השמירה לא אושרה. לא נשלחה כתיבה נוספת.' });
               return false;
             }
             return failProduct(catalogErrorMessage(error));
           }
-          timings.push(completedStage('product', productStarted, 'reconciled'));
+          timings.push(completedStage('product', editorStarted, 'reconciled'));
           persisted.push('פרטי המוצר');
-        }
-      }
-
-      if (!catalogPlan.saveThreshold) timings.push(skippedStage('threshold'));
-      else {
-        const thresholdStarted = Date.now();
-        try {
-          await runBudgeted(async (signal) => {
-            const { error: thresholdError } = await supabase
-              .from('product_thresholds')
-              .upsert({
-                product_id: product.id,
-                business_id: actingBusinessId,
-                low_stock_threshold: formData.low_stock_threshold,
-                updated_at: new Date().toISOString(),
-              }, { onConflict: 'product_id' })
-              .abortSignal(signal);
-            if (thresholdError) throw new Error(`${thresholdError.code ?? ''} ${thresholdError.message}`.trim());
-          });
-          thresholdLoadedRef.current = formData.low_stock_threshold;
-          thresholdHydratedRef.current = formData.low_stock_threshold;
-          timings.push(completedStage('threshold', thresholdStarted));
-          persisted.push('סף המלאי');
-        } catch (error) {
-          timings.push(completedStage('threshold', thresholdStarted, mayStillBeRunning(error) ? 'held' : 'failed'));
-          if (mayStillBeRunning(error)) {
-            uncertainHoldRef.current = { at: Date.now(), productId: product.id, kind: 'threshold' };
-            toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'סף המלאי לא אושר. לא נשלחה כתיבה נוספת.' });
-            return false;
-          }
-          const saved = persisted.length ? `נשמר: ${persisted.join(', ')}. ` : '';
-          toast({
-            title: 'שמירה חלקית',
-            description: `${saved}סף המלאי הנמוך לא נשמר. אפשר לנסות שוב בלי לרשום מחדש תנועת מלאי. ${catalogErrorMessage(error)}`,
-            variant: 'destructive',
-          });
-          if (persisted.length || stockPosted) onProductUpdated();
-          return false;
-        }
-      }
-
-      if (!catalogPlan.manufacturerRpc) {
-        if (!timings.some((timing) => timing.stage === 'manufacturer')) timings.push(skippedStage('manufacturer'));
-      } else {
-        const manufacturerStarted = Date.now();
-        try {
-          await setProductManufacturer(
-            actingBusinessId,
-            product.id,
-            catalogPlan.requestedBrandId,
-            true,
-            catalogPlan.expectedBrandId,
-          );
-          expectedBrandRef.current = catalogPlan.requestedBrandId;
-          timings.push(completedStage('manufacturer', manufacturerStarted));
-          persisted.push('היצרן');
-        } catch (error) {
-          if (isDefinitiveConflict(error)) {
-            const saved = conflictSavedLabels(persisted, stockPosted);
-            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'תיקון היצרן לא הושלם.', 'save');
-            conflictSessionRef.current = reported.session;
-            timings.push(completedStage('manufacturer', manufacturerStarted, 'failed'));
-            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
-            if (saved.length) onProductUpdated();
-            return false;
-          }
-          let outcome: 'applied' | 'not_applied' | 'unknown' = 'not_applied';
-          if (needsReconcile(error)) {
-            const reloaded = await loadProductBrandId(actingBusinessId, product.id).catch(() => undefined);
-            outcome = reconcilePersistedBrand(catalogPlan.requestedBrandId, reloaded);
-            if (reloaded !== undefined) expectedBrandRef.current = reloaded;
-          }
-          if (outcome === 'applied') {
-            expectedBrandRef.current = catalogPlan.requestedBrandId;
-            timings.push(completedStage('manufacturer', manufacturerStarted, 'reconciled'));
-            persisted.push('היצרן');
-          } else if (mayStillBeRunning(error)) {
-            uncertainHoldRef.current = { at: Date.now(), productId: product.id, kind: 'manufacturer', brandId: catalogPlan.requestedBrandId };
-            timings.push(completedStage('manufacturer', manufacturerStarted, 'held'));
-            toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'תיקון היצרן לא אושר. לא נשלחה בקשת תיקון נוספת.' });
-            return false;
-          } else {
-            timings.push(completedStage('manufacturer', manufacturerStarted, 'failed'));
-            const saved = persisted.length ? `נשמר: ${persisted.join(', ')}. ` : '';
-            toast({
-              title: persisted.length ? 'שמירה חלקית' : 'השמירה לא הושלמה',
-              description: `${saved}תיקון היצרן לא הושלם. ${catalogErrorMessage(error)} הטיוטה במסך נשמרה.`,
-              variant: 'destructive',
-            });
-            if (persisted.length || stockPosted) onProductUpdated();
-            return false;
-          }
-        }
-      }
-
-      if (!catalogPlan.saveSpec || !draft) timings.push(skippedStage('spec'));
-      else {
-        const validation = validateSpec(draft);
-        if (validation) throw new Error(validation);
-        const modelBrand = models.find((model) => model.id === draft.tireModelId)?.brandId ?? null;
-        const blocking = specConflicts(draft, modelBrand, catalogPlan.requestedBrandId)
-          .some((conflict) => conflict.code === 'oem_text' || conflict.code === 'cross_manufacturer');
-        if (blocking) throw new Error('יש סתירה במפרט. היא לא יושבה אוטומטית.');
-        const specStarted = Date.now();
-        try {
-          const savedSpec = await runBudgeted((signal) => saveTireSpec(actingBusinessId, product.id, previousSpec, draft, signal));
-          setPersistedSpec(savedSpec);
-          setSpec(savedSpec);
-          timings.push(completedStage('spec', specStarted));
-          persisted.push('מפרט הצמיג');
-        } catch (error) {
-          if (isDefinitiveConflict(error)) {
-            const saved = conflictSavedLabels(persisted, stockPosted);
-            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'מפרט הצמיג לא נשמר.', 'save');
-            conflictSessionRef.current = reported.session;
-            timings.push(completedStage('spec', specStarted, 'failed'));
-            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
-            if (saved.length) onProductUpdated();
-            return false;
-          }
-          let applied = false;
-          if (needsReconcile(error)) {
-            const reloaded = await loadTireSpec(actingBusinessId, product.id).catch(() => null);
-            applied = Boolean(reloaded) && !buildSpecWrite(reloaded!, draft).changed;
-            if (applied && reloaded) {
-              setPersistedSpec(reloaded);
-              setSpec(reloaded);
-            }
-          }
-          if (!applied) {
-            timings.push(completedStage('spec', specStarted, mayStillBeRunning(error) ? 'held' : 'failed'));
-            if (mayStillBeRunning(error)) {
-              uncertainHoldRef.current = { at: Date.now(), productId: product.id, kind: 'spec' };
-              toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'מפרט הצמיג לא אושר. לא נשלחה כתיבה נוספת, והטיוטה נשארה במסך.' });
-              return false;
-            }
-            const saved = persisted.length ? `נשמר: ${persisted.join(', ')}. ` : '';
-            toast({
-              title: 'שמירה חלקית',
-              description: `${saved}מפרט הצמיג לא נשמר. ${catalogErrorMessage(error)} הקלט שנשאר במסך לא נמחק.`,
-              variant: 'destructive',
-            });
-            if (persisted.length || stockPosted) onProductUpdated();
-            return false;
-          }
-          timings.push(completedStage('spec', specStarted, 'reconciled'));
-          persisted.push('מפרט הצמיג');
-        }
-      }
-
-      let verificationResult: 'verified' | 'partial' | null = adoptedVerification;
-      if (verificationPlan.outcome === 'unauthorized' || verificationPlan.outcome === 'not_allowed') {
-        timings.push(skippedStage('technical_confirmation'));
-        toast({
-          title: persisted.length || stockPosted ? SAVE_OUTCOME_MESSAGE.verificationFailed : 'האימות לא נשמר',
-          description: verificationPlan.outcome === 'unauthorized'
-            ? 'אין הרשאה לפעולה הזו.'
-            : blockingConflict
-              ? 'יש סתירה במפרט. היא לא יושבה אוטומטית.'
-              : 'אי אפשר לאמת מפרט ריק.',
-          variant: 'destructive',
-        });
-        if (persisted.length || stockPosted) onProductUpdated();
-        return false;
-      }
-      if (!catalogPlan.technicalVerification || !draft) timings.push(skippedStage('technical_confirmation'));
-      else {
-        const validation = validateSpec(draft);
-        if (validation) throw new Error(validation);
-        if (blockingConflict) throw new Error('יש סתירה במפרט. היא לא יושבה אוטומטית.');
-        const confirmationStarted = Date.now();
-        try {
-          const confirmed = await confirmTechnicalSpec(actingBusinessId, product.id, previousSpec, draft, catalogPlan.technicalVerification);
-          if (confirmed.verificationState !== catalogPlan.technicalVerification || !confirmed.verifiedAt || !confirmed.verifiedBy) {
-            throw new Error('האימות לא נרשם בשרת.');
-          }
-          setPersistedSpec(confirmed);
-          setSpec(confirmed);
-          setCheckedTechnical(false);
-          technicalIntentRef.current = false;
-          technicalClearedRef.current = false;
-          setActorName(await loadActorName(confirmed.verifiedBy));
-          verificationResult = confirmed.verificationState;
-          timings.push(completedStage('technical_confirmation', confirmationStarted));
-          persisted.push('אימות טכני');
-        } catch (error) {
-          if (isDefinitiveConflict(error)) {
-            const saved = conflictSavedLabels(persisted, stockPosted);
-            const reported = recordCatalogConflict(conflictSessionRef.current, product.id, saved, 'האימות לא נשמר.', 'verification');
-            conflictSessionRef.current = reported.session;
-            timings.push(completedStage('technical_confirmation', confirmationStarted, 'failed'));
-            toast({ title: reported.title, description: reported.description, variant: 'destructive' });
-            if (saved.length) onProductUpdated();
-            return false;
-          }
-          const recoverable = error instanceof Error && 'recoverableSpec' in error
-            ? (error as Error & { recoverableSpec?: SpecDraft | null }).recoverableSpec
-            : null;
-          if (recoverable) setPersistedSpec(recoverable);
-          timings.push(completedStage('technical_confirmation', confirmationStarted, mayStillBeRunning(error) ? 'held' : 'failed'));
-          if (mayStillBeRunning(error)) {
-            uncertainHoldRef.current = { at: Date.now(), productId: product.id, kind: 'technical_confirmation', state: catalogPlan.technicalVerification };
-            toast({ title: SAVE_OUTCOME_MESSAGE.uncertain, description: 'האימות לא אושר. לא נשלחה בקשת אימות נוספת, והטיוטה נשארה במסך.' });
-            return false;
-          }
-          toast({
-            title: persisted.length || stockPosted ? SAVE_OUTCOME_MESSAGE.verificationFailed : 'האימות לא נשמר',
-            description: catalogErrorMessage(error),
-            variant: 'destructive',
-          });
-          if (persisted.length || stockPosted) onProductUpdated();
-          return false;
         }
       }
 

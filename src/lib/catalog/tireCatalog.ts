@@ -409,6 +409,41 @@ export const buildSpecWrite = (previous: SpecDraft, next: SpecDraft): SpecWrite 
   return { columns, changed: Object.keys(columns).length > 0 };
 };
 
+/** Full writable snapshot used by the manager editor RPC, including cleared fields. */
+export const specSnapshot = (draft: SpecDraft): SpecWrite['columns'] => {
+  const synced = syncMarks(draft);
+  return {
+    tire_model_id: synced.tireModelId,
+    model_name: synced.modelName,
+    width_mm: synced.widthMm,
+    aspect_ratio: synced.aspectRatio,
+    rim_inch: synced.rimInch,
+    construction: synced.construction,
+    load_index: synced.loadIndex,
+    load_index_secondary: synced.loadIndexSecondary,
+    speed_rating: synced.speedRating,
+    extra_load: triToBoolean(synced.extraLoad),
+    run_flat: triToBoolean(synced.runFlat),
+    acoustic_foam: triToBoolean(synced.acousticFoam),
+    oem_homologation: synced.oemHomologation,
+    extra_marks: synced.extraMarks,
+    manufacturer_marking: synced.manufacturerMarking,
+    internal_sku: synced.internalSku,
+    manufacturer_sku: synced.manufacturerSku,
+    wet_grip_class: synced.euApplicability === 'applicable' ? synced.wetGrip : null,
+    fuel_efficiency_class: synced.euApplicability === 'applicable' ? synced.fuel : null,
+    external_noise_db: synced.euApplicability === 'applicable' ? synced.noiseDb : null,
+    external_noise_class: synced.euApplicability === 'applicable' ? synced.noiseClass : null,
+    eu_label_applicability: synced.euApplicability,
+    eu_label_evidence: synced.euApplicability === 'applicable' ? synced.euEvidence : null,
+    utqg_traction: synced.utqgApplicability === 'applicable' ? synced.utqgTraction : null,
+    utqg_temperature: synced.utqgApplicability === 'applicable' ? synced.utqgTemperature : null,
+    utqg_treadwear: synced.utqgApplicability === 'applicable' ? synced.utqgTreadwear : null,
+    utqg_applicability: synced.utqgApplicability,
+    utqg_sidewall_evidence: synced.utqgApplicability === 'applicable' ? synced.utqgEvidence : null,
+  };
+};
+
 export const formatSize = (draft: Pick<SpecDraft, 'widthMm' | 'aspectRatio' | 'rimInch' | 'construction' | 'loadIndex' | 'speedRating'>) => {
   if (draft.widthMm == null || draft.aspectRatio == null || draft.rimInch == null) return null;
   const construction = draft.construction ?? '';
@@ -928,7 +963,7 @@ export const stagePlanTimings = (actions: Record<StageTiming['stage'], boolean>)
 
 export const catalogErrorMessage = (error: unknown): string => {
   const message = catalogErrorSignal(error);
-  if (/not authorized|access denied|42501|permission denied/i.test(message)) return 'אין הרשאה לפעולה הזו.';
+  if (/not authorized|access denied|42501|permission denied|manager elevation required/i.test(message)) return 'אין הרשאה לפעולה הזו.';
   if (isDefinitiveConflict(error)) return CATALOG_CONFLICT_MESSAGE;
   if (/catalog request timed out|statement timeout|57014|canceling statement/i.test(message)) return 'השמירה נמשכה מעבר לזמן הסביר. נבדק מה נשמר, ולא סומנה הצלחה כל עוד התוצאה לא אומתה.';
   if (/lock timeout|55P03/i.test(message)) return 'השמירה המתינה לנעילה ולא הושלמה. לא סומנה הצלחה.';
