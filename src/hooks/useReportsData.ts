@@ -4,6 +4,7 @@ import { useBusiness } from './useBusiness';
 import { useMemo } from 'react';
 import { ReportsData, isReportsData } from '@/types/reports';
 import { ComputedDateRange, ReportFilters } from './useReportFilters';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * Unified reports data hook.
@@ -53,7 +54,7 @@ export const useReportsData = (filters: ReportFilters, dateRange: ComputedDateRa
         throw new Error('הנתונים שהתקבלו מהשרת אינם תואמים את המבנה המצופה');
       }
 
-      return result;
+      return keepProtectedPayload(result, null);
     },
     enabled: !!business?.id,
     staleTime: 0,

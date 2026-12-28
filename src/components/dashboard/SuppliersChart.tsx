@@ -6,6 +6,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { AlertCircle, Trophy, Medal, Award } from 'lucide-react';
 import { formatCurrency } from '@/lib/formatCurrency';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 interface SupplierRanking {
   supplierId: string;
@@ -44,7 +45,7 @@ export const SuppliersChart: React.FC = () => {
         throw error;
       }
 
-      return (Array.isArray(data) ? data : []) as unknown as SupplierRanking[];
+      return keepProtectedPayload((Array.isArray(data) ? data : []) as unknown as SupplierRanking[], []);
     },
     enabled: !!businessContext?.business_id,
     staleTime: 2 * 60 * 1000,

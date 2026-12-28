@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /** V1 minimum acceptable gross margin used for the closure warning. */
 export const MIN_GROSS_MARGIN_PERCENT = 25;
@@ -74,7 +75,7 @@ export const useImportClosure = (orderId?: string) => {
         .order('created_at', { ascending: true })
         .limit(500);
       if (error) throw error;
-      return data ?? [];
+      return keepProtectedPayload(data ?? [], []);
     },
     enabled: !!orderId,
   });
@@ -86,7 +87,7 @@ export const useImportClosure = (orderId?: string) => {
         p_import_order_id: orderId!,
       });
       if (error) throw error;
-      return data as any;
+      return keepProtectedPayload(data as any, null);
     },
     enabled: !!orderId,
   });

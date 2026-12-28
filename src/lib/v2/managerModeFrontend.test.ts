@@ -32,8 +32,29 @@ const saleWrite = read('src/lib/v2/quickSaleWrite.ts');
 assert.equal(saleWrite.includes('costComplete'), false);
 
 const saleUi = read('src/components/v2/sale/QuickSaleV2.tsx');
-assert.equal(saleUi.includes('MANAGER_REQUIRED_PRICE'), true);
+assert.equal(saleUi.includes('SALE_PRICE_REQUIRED'), true);
+assert.equal(saleUi.includes('setDraftUnitPrice'), true);
+assert.equal(saleUi.includes('canPrice'), false);
 assert.equal(saleUi.includes('elevated && <button'), true);
+assert.equal(saleUi.includes('elevated && <SummaryRow label="עלות ידועה"'), true);
+
+const inventoryV2 = read('src/components/v2/inventory/InventoryV2.tsx');
+assert.equal(inventoryV2.includes('v2-inventory-compact'), true);
+assert.equal(inventoryV2.includes('v2-inventory-table'), true);
+assert.equal(inventoryV2.includes('עלות'), true);
+assert.equal(inventoryV2.includes('CurrencyValue value={product.cost}'), true);
+assert.equal(inventoryV2.includes('v2-inventory-compact'), true);
+
+const inventoryTable = read('src/components/inventory/InventoryTable.tsx');
+assert.equal(inventoryTable.includes('{elevated && <div className="truncate">'), true);
+assert.equal(inventoryTable.includes('עלות'), true);
+assert.equal(inventoryTable.includes('useCardView'), true);
+
+const managerMode = read('src/hooks/useManagerMode.tsx');
+assert.equal(managerMode.includes('setCostHidden(true)'), true);
+assert.equal(managerMode.includes('setCostHidden(false)'), true);
+assert.equal(managerMode.includes('clearSensitiveSaleDrafts'), true);
+assert.equal(managerMode.includes('clearSensitiveQueryCache'), true);
 
 const drafts = read('src/lib/v2/saleDraft.ts');
 assert.equal(drafts.includes('clearSensitiveSaleDrafts'), true);

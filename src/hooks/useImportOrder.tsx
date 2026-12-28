@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { attachManagerImportItemCosts } from '@/lib/v2/managerReads';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 export const COST_CATEGORY_LABELS: Record<string, string> = {
   international_freight: 'הובלה בינלאומית',
@@ -76,7 +77,7 @@ export const useImportOrder = (orderId?: string) => {
         .eq('id', orderId!)
         .maybeSingle();
       if (error) throw error;
-      return data;
+      return keepProtectedPayload(data, null);
     },
     enabled: !!orderId,
   });
@@ -106,7 +107,7 @@ export const useImportOrder = (orderId?: string) => {
         .order('created_at', { ascending: false })
         .limit(200);
       if (error) throw error;
-      return data ?? [];
+      return keepProtectedPayload(data ?? [], []);
     },
     enabled: !!orderId,
   });
@@ -163,7 +164,7 @@ export const useImportOrder = (orderId?: string) => {
         p_import_order_id: orderId!,
       });
       if (error) throw error;
-      return data ?? [];
+      return keepProtectedPayload(data ?? [], []);
     },
     enabled: !!orderId,
   });
@@ -181,7 +182,7 @@ export const useImportOrder = (orderId?: string) => {
         p_import_order_id: orderId!,
       });
       if (error) throw error;
-      return (data as any[])?.[0] ?? null;
+      return keepProtectedPayload((data as any[])?.[0] ?? null, null);
     },
     enabled: !!orderId,
   });

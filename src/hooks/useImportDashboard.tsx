@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
 import { mapItemRow, mapOrderRow, mapPaymentRow } from '@/lib/v2/importDashboardMetrics';
 import { attachManagerImportItemCosts } from '@/lib/v2/managerReads';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 export function useImportDashboard() {
   const { businessContext } = useBusinessAccess();
@@ -34,11 +35,11 @@ export function useImportDashboard() {
       if (itemsRes.error) throw itemsRes.error;
       if (paymentsRes.error) throw paymentsRes.error;
 
-      return {
+      return keepProtectedPayload({
         orders: (ordersRes.data ?? []).map((row) => mapOrderRow(row as never)),
         items: (await attachManagerImportItemCosts(businessId, itemsRes.data ?? [])).map((row) => mapItemRow(row)),
         payments: (paymentsRes.data ?? []).map((row) => mapPaymentRow(row)),
-      };
+      }, { orders: [], items: [], payments: [] });
     },
   });
 }

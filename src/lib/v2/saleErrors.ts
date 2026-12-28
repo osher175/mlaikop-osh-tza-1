@@ -52,7 +52,7 @@ export function hebrewSaleError(error: unknown): string {
     return 'מחיר המחירון השתנה מאז שהמוצר נוסף. העסקה לא נשמרה. יש להוסיף את המוצר מחדש.';
   }
   if (text.includes('catalog price required')) {
-    return 'חסר מחיר מכירה. נדרשת כניסת מנהל.';
+    return 'חסר מחיר מכירה בקטלוג.';
   }
   if (text.includes('known cost is required')) {
     return 'לא ניתן להשלים את המכירה. נדרשת כניסת מנהל.';

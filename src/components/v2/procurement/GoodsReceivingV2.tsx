@@ -9,6 +9,7 @@ import { usePurchaseOrders } from '@/hooks/v2/usePurchaseOrders';
 import { receiptPostingAvailable } from '@/lib/v2/goodsReceipt';
 import { canReceive, ordersWritable, receivablePurchaseOrders } from '@/lib/v2/purchaseOrder';
 import { explainPurchaseReceiptError, postPurchaseReceipt, receiptAttemptSignature, receiptErrorText, type PurchaseReceiptLine } from '@/lib/v2/purchaseReceiptWrite';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 const LINE_COLUMNS = ['מוצר', 'מידה', 'הוזמן', 'נקלט קודם', 'יתרה', 'לקליטה עכשיו', 'עלות ליחידה', 'סה״כ שורה'];
 
@@ -157,7 +158,7 @@ const OpenReceiving: React.FC = () => {
       if (header.error) throw header.error;
       const lines = await supabase.from('purchase_order_lines').select('id, brand, model, size_label, ordered_qty, received_qty, agreed_unit_cost, product_id').eq('purchase_order_id', orderId!).eq('business_id', activeBusinessId!);
       if (lines.error) throw lines.error;
-      return { header: header.data, lines: lines.data ?? [] };
+      return keepProtectedPayload({ header: header.data, lines: lines.data ?? [] }, { header: header.data, lines: [] });
     },
   });
   const catalog = useQuery({

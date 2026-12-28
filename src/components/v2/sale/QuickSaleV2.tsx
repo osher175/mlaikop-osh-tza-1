@@ -2,11 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Minus, Package, Plus, ShoppingCart, Trash2 } from 'lucide-react';
 import { useBusinessAccess } from '@/hooks/useBusinessAccess';
-import { useUserRole } from '@/hooks/useUserRole';
 import { useDebounce } from '@/hooks/use-debounce';
 import { useCostVisibility } from '@/hooks/useCostVisibility';
 import { useManagerMode } from '@/hooks/useManagerMode';
-import { MANAGER_REQUIRED_PRICE } from '@/lib/v2/operationalCatalog';
+import { SALE_PRICE_REQUIRED } from '@/lib/v2/operationalCatalog';
 import { clearSensitiveSaleDrafts } from '@/lib/v2/saleDraft';
 import { useInventoryProductsPage, type InventoryProduct } from '@/hooks/useInventoryProductsPage';
 import { useEmployees } from '@/hooks/v2/useEmployees';
@@ -51,9 +50,7 @@ const addProduct = (businessId: string, product: InventoryProduct, quantity: num
 export const QuickSaleV2: React.FC = () => {
   const { businessContext } = useBusinessAccess();
   const businessId = businessContext?.business_id ?? null;
-  const { permissions } = useUserRole();
   const { elevated } = useManagerMode();
-  const canPrice = elevated && !!permissions.canEditProducts;
   const draft = useSaleDraft(businessId);
   const employees = useEmployees(QUICK_SALE_PERSISTENCE_READY);
   const { hidden: costHidden } = useCostVisibility();
@@ -94,7 +91,7 @@ export const QuickSaleV2: React.FC = () => {
       return;
     }
     if (quote.missingPriceLines > 0) {
-      setSaveError(MANAGER_REQUIRED_PRICE);
+      setSaveError(SALE_PRICE_REQUIRED);
       return;
     }
     if (!QUICK_SALE_PERSISTENCE_READY || savingRef.current) return;
@@ -258,34 +255,26 @@ export const QuickSaleV2: React.FC = () => {
                     </span>
                   </label>
                   <label>{line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
-                    {canPrice ? (
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        autoComplete="off"
-                        aria-label={line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
-                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-base md:text-sm"
-                        value={unitFieldText(line)}
-                        onChange={(event) => setDraftUnitPrice(businessId, line.key, event.target.value)}
-                      />
-                    ) : (
-                      <p className="mt-2 font-semibold">{unitFieldText(line) === '' ? 'אין מחיר, ואין הרשאה לקבוע אותו.' : unitFieldText(line)}</p>
-                    )}
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      aria-label={line.priceBasis === 'total' ? 'מחיר ממוצע ליחידה' : 'מחיר ליחידה'}
+                      className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-base md:text-sm"
+                      value={unitFieldText(line)}
+                      onChange={(event) => setDraftUnitPrice(businessId, line.key, event.target.value)}
+                    />
                   </label>
                   <label>סכום שורה
-                    {canPrice ? (
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        autoComplete="off"
-                        aria-label="סכום שורה"
-                        className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-lg font-extrabold text-v2-primary-dark"
-                        value={totalFieldText(line)}
-                        onChange={(event) => setDraftLineTotal(businessId, line.key, event.target.value)}
-                      />
-                    ) : (
-                      <p className="mt-2 text-lg font-extrabold text-v2-primary-dark">{money.ok ? ils.format(agorotToNumber(BigInt(money.totalAgorot))) : '—'}</p>
-                    )}
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      aria-label="סכום שורה"
+                      className="mt-1 h-10 w-full rounded-v2-control border border-v2-border px-2 text-lg font-extrabold text-v2-primary-dark"
+                      value={totalFieldText(line)}
+                      onChange={(event) => setDraftLineTotal(businessId, line.key, event.target.value)}
+                    />
                     <p className="mt-1 text-xs text-v2-muted">הסכום הזה נשמר בעסקה.</p>
                   </label>
                   {elevated && <div>עלות ליחידה
@@ -308,7 +297,7 @@ export const QuickSaleV2: React.FC = () => {
           <textarea className="mt-1 w-full min-h-16 rounded-v2-control border border-v2-border p-2 font-normal text-base md:text-sm" maxLength={500} placeholder="הערה לעסקה" value={draft.notes} onChange={(event) => setDraftNotes(businessId, event.target.value)} />
         </label>
         <div className="flex flex-col gap-2 lg:w-64">
-          {quote.missingPriceLines > 0 && <p className="text-sm text-v2-red">{MANAGER_REQUIRED_PRICE}</p>}
+          {quote.missingPriceLines > 0 && <p className="text-sm text-v2-red">{SALE_PRICE_REQUIRED}</p>}
           <button type="button" className={`${v2Button.primary} w-full`} disabled={!QUICK_SALE_PERSISTENCE_READY || saving || draft.lines.length === 0 || quote.missingPriceLines > 0 || !draft.salespersonEmployeeId} onClick={confirmSale}>{saving ? 'שומר…' : 'אישור מכירה'}</button>
           <button type="button" className={v2Button.secondary} onClick={() => clearSaleDraft(businessId)}>ניקוי טיוטה</button>
           {elevated && <button

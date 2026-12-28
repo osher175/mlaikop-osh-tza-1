@@ -12,6 +12,8 @@ import {
   touchManagerSessionLocally,
 } from '@/lib/v2/managerSession';
 import { clearSensitiveSaleDrafts } from '@/lib/v2/saleDraft';
+import { clearSensitiveQueryCache } from '@/lib/v2/sensitiveQueryCache';
+import { setCostHidden } from '@/hooks/useCostVisibility';
 
 interface ManagerModeValue {
   elevated: boolean;
@@ -27,29 +29,10 @@ interface ManagerModeValue {
 
 const ManagerModeContext = createContext<ManagerModeValue | undefined>(undefined);
 
-const FINANCIAL_QUERY_PREFIXES = [
-  'inventory-products-page',
-  'v2-inventory-available',
-  'catalog-completion-page',
-  'products',
-  'reports',
-  'reports_aggregate',
-  'insights',
-  'yoy',
-  'dashboard',
-  'movements',
-  'purchase',
-  'import',
-  'supplier',
-  'historical',
-];
-
 async function clearSensitiveCaches(queryClient: ReturnType<typeof useQueryClient>) {
-  await queryClient.cancelQueries();
-  queryClient.removeQueries({
-    predicate: (query) => FINANCIAL_QUERY_PREFIXES.some((prefix) => String(query.queryKey[0] ?? '').includes(prefix)),
-  });
+  await clearSensitiveQueryCache(queryClient);
   clearSensitiveSaleDrafts();
+  setCostHidden(true);
 }
 
 export const ManagerModeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -155,6 +138,7 @@ export const ManagerModeProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return false;
       }
       elevateManagerSession(businessId, payload.token, payload.expires_at ?? Date.now() + MANAGER_IDLE_MS);
+      setCostHidden(false);
       await queryClient.cancelQueries();
       await queryClient.invalidateQueries();
       return true;

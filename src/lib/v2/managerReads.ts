@@ -38,6 +38,7 @@ export async function attachManagerProductCosts<T extends { id: string }>(
     p_business_id: scoped,
     p_ids: rows.map((row) => row.id),
   });
+  if (!elevatedBusiness(businessId)) return rows.map((row) => ({ ...row, cost: null }));
   const byId = new Map(costs.map((row) => [row.id, row.cost]));
   return rows.map((row) => ({ ...row, cost: byId.has(row.id) ? byId.get(row.id) ?? null : null }));
 }
@@ -58,6 +59,7 @@ export async function attachManagerActionFinancials<T extends { id: string }>(
     p_business_id: scoped,
     p_ids: rows.map((row) => row.id),
   });
+  if (!elevatedBusiness(businessId)) return rows.map(empty);
   const byId = new Map(financials.map((row) => [row.id, row]));
   return rows.map((row) => ({ ...empty(row), ...(byId.get(row.id) ?? {}) }));
 }
@@ -73,6 +75,7 @@ export async function attachManagerSaleLineCosts<T extends { id: string }>(
     p_business_id: scoped,
     p_ids: rows.map((row) => row.id),
   });
+  if (!elevatedBusiness(businessId)) return rows.map(empty);
   const byId = new Map(costs.map((row) => [row.id, row]));
   return rows.map((row) => ({ ...empty(row), ...(byId.get(row.id) ?? {}) }));
 }
@@ -93,6 +96,7 @@ export async function attachManagerImportItemCosts<T extends { id: string }>(
     p_business_id: scoped,
     p_ids: rows.map((row) => row.id),
   });
+  if (!elevatedBusiness(businessId)) return rows.map(empty);
   const byId = new Map(costs.map((row) => [row.id, row]));
   return rows.map((row) => ({ ...empty(row), ...(byId.get(row.id) ?? {}) }));
 }
@@ -107,6 +111,7 @@ export async function attachManagerQuotePrices<T extends { id: string }>(
     p_business_id: scoped,
     p_ids: rows.map((row) => row.id),
   });
+  if (!elevatedBusiness(businessId)) return rows.map((row) => ({ ...row, price_per_unit: null }));
   const byId = new Map(prices.map((row) => [row.id, row.price_per_unit]));
   return rows.map((row) => ({ ...row, price_per_unit: byId.has(row.id) ? byId.get(row.id) ?? null : null }));
 }
@@ -115,5 +120,6 @@ export async function loadManagerCycleProfit(businessId: string | null | undefin
   const scoped = elevatedBusiness(businessId);
   if (!scoped) return null;
   const rows = await rpcRows<{ profit: number | null }>('manager_latest_cycle_profit', { p_business_id: scoped });
+  if (!elevatedBusiness(businessId)) return null;
   return rows[0]?.profit ?? null;
 }

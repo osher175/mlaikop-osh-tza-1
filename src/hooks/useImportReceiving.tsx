@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 export const SHORTAGE_RESOLUTIONS = [
   'still_expected',
@@ -65,7 +66,7 @@ export const useImportReceiving = (orderId?: string) => {
         .in('import_receipt_id', receiptIds)
         .limit(1000);
       if (error) throw error;
-      return data ?? [];
+      return keepProtectedPayload(data ?? [], []);
     },
     enabled: !!orderId && receiptIds.length > 0,
   });

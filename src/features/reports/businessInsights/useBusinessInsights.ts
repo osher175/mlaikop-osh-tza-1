@@ -6,6 +6,7 @@ import { ReportFilters, ComputedDateRange, buildPreviousDateRange } from '@/hook
 import { ReportsData, isReportsData } from '@/types/reports';
 import { computeBusinessInsights } from './rules';
 import { BusinessInsight } from './types';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * Business Insights hook — consumes the EXACT same filters and dateRange
@@ -58,7 +59,7 @@ export function useBusinessInsights(
       }
 
       const result = data as unknown;
-      return isReportsData(result) ? result : null;
+      return keepProtectedPayload(isReportsData(result) ? result : null, null);
     },
     enabled: !!business?.id && !!reportsData,
     staleTime: 0,

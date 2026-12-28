@@ -14,6 +14,7 @@ import {
   InsightSeverity,
 } from '@/types/insights';
 import { MONTH_NAMES_HE } from '@/lib/financialConfig';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * Smart Insights engine.
@@ -168,7 +169,7 @@ export const useInsights = (config: InsightsConfig = DEFAULT_INSIGHTS_CONFIG) =>
 
       const businessHealthSeverity: InsightSeverity = businessHealthWarning ? 'high' : 'low';
 
-      return {
+      return keepProtectedPayload({
         lowMargin: {
           type: 'low_margin',
           title: 'רווחיות נמוכה',
@@ -235,7 +236,7 @@ export const useInsights = (config: InsightsConfig = DEFAULT_INSIGHTS_CONFIG) =>
           warning: businessHealthWarning,
           warningMessage,
         },
-      };
+      }, null);
     },
     enabled: !!businessContext?.business_id,
     staleTime: 30 * 1000,

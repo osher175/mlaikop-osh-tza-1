@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useBusiness } from '@/hooks/useBusiness';
 import { loadManagerCycleProfit } from '@/lib/v2/managerReads';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 export const useSummaryStats = () => {
   const { user } = useAuth();
@@ -62,7 +63,7 @@ export const useSummaryStats = () => {
         inStockCount: inStockCount || 0,
         lowStockCount: lowStockCount || 0,
         outOfStockCount: outOfStockCount || 0,
-        monthlyProfit: monthlyProfit || 0,
+        monthlyProfit: managerSessionSnapshot().elevated ? (monthlyProfit || 0) : 0,
       };
     },
     enabled: !!user?.id && !!business?.id,

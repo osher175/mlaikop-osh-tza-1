@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useBusiness } from './useBusiness';
 import { ReportsData, isReportsData } from '@/types/reports';
 import { getEffectiveFinancialStartDate, getYearEnd } from '@/lib/financialConfig';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * Dashboard version of reports_aggregate — uses current year as the default period.
@@ -37,7 +38,7 @@ export const useDashboardReportsData = () => {
 
       const result = data as unknown;
       if (!isReportsData(result)) return null;
-      return result;
+      return keepProtectedPayload(result, null);
     },
     enabled: !!business?.id,
     staleTime: 0,

@@ -4,6 +4,7 @@ import {
   confirmProblems, draftProblems, isOrderStatus, ordersWritable, type OrderLine, type OrderLineInput, type OrderStatus,
 } from '@/lib/v2/purchaseOrder';
 import { explainPurchaseOrderError, persistenceRefusal, type SaveOrderRequest } from '@/lib/v2/purchaseOrderSave';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 
 export interface PersistedOrder {
   id: string;
@@ -182,7 +183,7 @@ export async function listPurchaseOrders(businessId: string): Promise<PersistedO
   if (employees.error) throw employees.error;
   const supplierName = new Map((suppliers.data ?? []).map((row) => [row.id, row.name]));
   const employeeName = new Map((employees.data ?? []).map((row) => [row.id, row.display_name]));
-  return headers.map((row) => {
+  const orders = headers.map((row) => {
     if (!isOrderStatus(row.status)) throw new Error('סטטוס הזמנה לא מוכר.');
     const orderLines: OrderLine[] = (lines.data ?? []).filter((line) => line.purchase_order_id === row.id).map((line) => ({
       key: line.id,
@@ -217,4 +218,9 @@ export async function listPurchaseOrders(businessId: string): Promise<PersistedO
       lines: orderLines,
     };
   });
+  if (managerSessionSnapshot().elevated) return orders;
+  return orders.map((order) => ({
+    ...order,
+    lines: order.lines.map((line) => ({ ...line, unitCost: null, agreedUnitCost: null })),
+  }));
 }

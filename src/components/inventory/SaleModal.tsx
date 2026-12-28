@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useEmployees } from '@/hooks/v2/useEmployees';
+import { useManagerMode } from '@/hooks/useManagerMode';
 import { LEGACY_SALE_ATTRIBUTION_READY } from '@/lib/v2/employeeAttribution';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -44,14 +45,21 @@ export const SaleModal: React.FC<SaleModalProps> = ({
   const [salespersonNotice, setSalespersonNotice] = useState<string | null>(null);
   const needsSalesperson = LEGACY_SALE_ATTRIBUTION_READY;
   const employees = useEmployees(needsSalesperson);
+  const { elevated } = useManagerMode();
   const activeEmployees = employees.employees.filter((employee) => employee.is_active);
 
   const listTotal = listPrice * quantitySold;
   const saleTotal = parseFloat(saleTotalIls) || 0;
   const discountIls = listTotal - saleTotal;
   const discountPercent = listTotal > 0 ? (discountIls / listTotal) * 100 : 0;
-  const grossProfit = saleTotal - (costPrice * quantitySold);
-  const profitMargin = saleTotal > 0 ? (grossProfit / saleTotal) * 100 : 0;
+  const costKnown = Number.isFinite(costPrice);
+  const grossProfit = costKnown ? saleTotal - (costPrice * quantitySold) : null;
+  const profitMargin = saleTotal > 0 && grossProfit !== null ? (grossProfit / saleTotal) * 100 : 0;
+
+  useEffect(() => {
+    if (!open) return;
+    setSaleTotalIls(listTotal > 0 ? listTotal.toFixed(2) : '');
+  }, [open, listTotal]);
 
   useEffect(() => {
     if (!needsSalesperson || !salespersonEmployeeId || employees.isLoading || employees.isError) return;
@@ -158,12 +166,14 @@ export const SaleModal: React.FC<SaleModalProps> = ({
                 </>
               )}
               
+              {elevated && (
               <div className="flex justify-between pt-2 border-t border-blue-200">
                 <span className="text-gray-700">רווח גולמי:</span>
-                <span className={`font-bold ${grossProfit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {formatCurrencyPrecise(grossProfit)} ({profitMargin.toFixed(1)}%)
+                <span className={`font-bold ${grossProfit !== null && grossProfit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                  {grossProfit === null ? 'לא ידוע' : `${formatCurrencyPrecise(grossProfit)} (${profitMargin.toFixed(1)}%)`}
                 </span>
               </div>
+              )}
             </div>
           )}
 

@@ -1,6 +1,7 @@
 import type { Json } from '@/integrations/supabase/types';
 import { supabase } from '@/integrations/supabase/client';
 import { rangeToUtc, type DayRange } from '@/lib/v2/dashboardMetrics';
+import { managerSessionSnapshot } from '@/lib/v2/managerSession';
 import { V2_REPORTS_SQL_READY } from '@/lib/v2/reportFlags';
 
 export interface EmployeeSalesBucket {
@@ -97,6 +98,7 @@ export async function loadEmployeeSalesReport(businessId: string, range: DayRang
     p_to: endExclusive,
   });
   if (error) throw error;
+  if (!managerSessionSnapshot().elevated) throw new Error('הדוח לא הושלם. לא מוצג רווח מחושב.');
   const report = readEmployeeSalesReport(data);
   if (!report) throw new Error('הדוח לא הושלם. לא מוצג רווח מחושב.');
   return report;

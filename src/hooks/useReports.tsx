@@ -4,6 +4,7 @@ import { useBusiness } from './useBusiness';
 import { useMemo } from 'react';
 import { ReportsData, isReportsData } from '@/types/reports';
 import { getEffectiveFinancialStartDate } from '@/lib/financialConfig';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 export type ReportsRange = 'daily' | 'weekly' | 'monthly' | 'yearly';
 
@@ -78,7 +79,7 @@ export const useReports = (range: ReportsRange) => {
         throw new Error('הנתונים שהתקבלו מהשרת אינם תואמים את המבנה המצופה');
       }
       
-      return result;
+      return keepProtectedPayload(result, null);
     },
     enabled: !!business?.id,
     staleTime: 15 * 1000, // 15 seconds

@@ -26,6 +26,10 @@ const emit = () => {
   listeners.forEach((l) => l());
 };
 
+export const setCostHidden = (next: boolean) => {
+  setHidden(next);
+};
+
 const setHidden = (next: boolean) => {
   if (hiddenState === next) return;
   hiddenState = next;

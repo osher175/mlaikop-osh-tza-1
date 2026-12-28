@@ -1,0 +1,12 @@
+-- Isolated verification checklist. Do not run on production.
+-- Apply 02-migration.UNAPPLIED.sql on the isolated copy only, then run the
+-- isolated API tests for:
+-- 1. Employee sells a catalog 250 tire for 220.
+-- 2. products.price remains 250.
+-- 3. sale_lines store unit/line 220, list 250, seller, VAT, and cost snapshot.
+-- 4. employee_sales_report revenue and profit use 220.
+-- 5. Employee cannot UPDATE products.price or save the product editor.
+-- 6. Manager inventory_products_page returns cost with a valid session.
+-- 7. Employee operational_inventory_products_page and manager_product_costs
+--    without a manager session do not return cost.
+-- 8. Expired manager session cannot read manager_product_costs.

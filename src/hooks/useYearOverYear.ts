@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from './useBusinessAccess';
 import { MONTH_NAMES_HE, YearlyFinancialData } from '@/lib/financialConfig';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * Phase A2.S2 — Year-over-Year is aggregated server-side.
@@ -89,11 +90,11 @@ export const useYearOverYear = () => {
         }));
       }
 
-      return {
+      return keepProtectedPayload({
         years: result.years ?? [],
         monthlyByYear,
         comparisons: result.comparisons ?? null,
-      };
+      }, null);
     },
     enabled: !!businessContext?.business_id,
     staleTime: 10 * 60 * 1000, // 10 minutes

@@ -51,5 +51,6 @@ export function projectOperationalProducts<T extends Record<string, unknown>>(ro
   return (rows ?? []).map((row) => projectOperationalProduct(row));
 }
 
-export const MANAGER_REQUIRED_PRICE = 'חסר מחיר מכירה. נדרשת כניסת מנהל.';
+export const SALE_PRICE_REQUIRED = 'יש להזין מחיר מכירה.';
+export const MANAGER_REQUIRED_PRICE = SALE_PRICE_REQUIRED;
 export const MANAGER_REQUIRED_COST = 'לא ניתן להשלים את המכירה. נדרשת כניסת מנהל.';

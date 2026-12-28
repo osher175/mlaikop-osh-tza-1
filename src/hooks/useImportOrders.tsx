@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useActiveBusiness } from '@/hooks/useActiveBusiness';
 import { useToast } from '@/hooks/use-toast';
 import type { WizardOrderPayload } from '@/lib/v2/importOrderWizard';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 export const IMPORT_STATUSES = [
   'ordered',
@@ -82,10 +83,10 @@ export const useImportOrdersPage = ({ scope, search, status, page }: PageArgs) =
       });
       if (error) throw error;
       const rows = (data as unknown as ImportOrderRow[]) ?? [];
-      return {
+      return keepProtectedPayload({
         rows,
         totalCount: rows.length > 0 ? Number(rows[0].total_count) : 0,
-      };
+      }, { rows: [], totalCount: 0 });
     },
     enabled: !!activeBusinessId,
     staleTime: 30 * 1000,

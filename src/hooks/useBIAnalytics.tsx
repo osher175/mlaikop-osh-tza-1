@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useBusinessAccess } from './useBusinessAccess';
 import { MONTH_NAMES_HE } from '@/lib/financialConfig';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 
 /**
  * BI analytics for the current financial (calendar) year.
@@ -127,7 +128,7 @@ export const useBIAnalytics = () => {
       const hasSaleData = payload.hasSaleData ?? false;
       const hasPurchaseData = payload.hasPurchaseData ?? false;
 
-      return {
+      return keepProtectedPayload({
         salesData,
         topProducts: payload.topProducts ?? [],
         supplierData,
@@ -137,7 +138,7 @@ export const useBIAnalytics = () => {
         hasSaleData,
         hasPurchaseData,
         currentYear,
-      };
+      }, null);
     },
     enabled: !!businessContext?.business_id,
     staleTime: 0,

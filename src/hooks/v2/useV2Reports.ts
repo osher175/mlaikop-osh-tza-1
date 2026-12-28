@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { keepProtectedPayload } from '@/lib/v2/sensitiveQueryCache';
 import { useActiveBusiness } from '@/hooks/useActiveBusiness';
 import { previousRange, rangeToUtc, type DayRange } from '@/lib/v2/dashboardMetrics';
 import {
@@ -23,7 +24,7 @@ async function loadLive(businessId: string, range: DayRange): Promise<LiveAggreg
     date_to: bounds.date_to,
   });
   if (error) throw error;
-  return (data ?? {}) as LiveAggregate;
+  return keepProtectedPayload((data ?? {}) as LiveAggregate, {} as LiveAggregate);
 }
 
 /**
