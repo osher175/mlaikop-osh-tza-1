@@ -1,6 +1,6 @@
 /**
  * Read-only club catalog rules.
- * physical_quantity is on-hand stock, not quantity available after reservations.
+ * physical_quantity is on-hand stock. available_to_reserve is quantity minus reserved units.
  * expected_on is a calendar date, not a timestamp and not a delivery promise.
  * tire_spec is the verified product_tire_specs fitment for that product.
  * An unverified, partial, or incomplete fitment stays null.
@@ -72,6 +72,8 @@ export interface StockSourceRow {
   brandName: string | null;
   image: string | null;
   quantity: number | null;
+  /** Held units. Missing reserved stock stays unavailable to reserve. */
+  quantityReserved?: number | null;
   /** Catalog `products.price`. VAT-inclusive ILS. Not purchase cost. */
   sellingPrice: number | string | null;
   /** Verified catalog specification for this product. Null when none is stored. */
@@ -290,6 +292,8 @@ export interface InStockProduct {
   tire_spec: ClubTireSpec | null;
   tire_spec_verified: boolean;
   physical_quantity: number;
+  available_to_reserve: number | null;
+  available_to_reserve_meaning: "reservable_now";
   updated_at: string | null;
   quantity_meaning: "physical_on_hand";
   retail_unit_price: RetailUnitPrice;
@@ -363,6 +367,13 @@ export function pageLimit(raw: string | null): number {
   return Math.min(MAX_PAGE_LIMIT, parsed);
 }
 
+export function availableToReserve(row: StockSourceRow, specVerified: boolean): number | null {
+  if (!specVerified) return null;
+  if (!Number.isInteger(row.quantity) || (row.quantity as number) < 0) return null;
+  if (!Number.isInteger(row.quantityReserved) || (row.quantityReserved as number) < 0) return null;
+  return Math.max(0, (row.quantity as number) - (row.quantityReserved as number));
+}
+
 export function selectInStock(rows: StockSourceRow[]): InStockProduct[] {
   return rows
     .filter((row) => row.id && row.name && !row.archivedAt && Number.isInteger(row.quantity) && (row.quantity as number) > 0)
@@ -376,6 +387,8 @@ export function selectInStock(rows: StockSourceRow[]): InStockProduct[] {
       tire_spec: tireSpec,
       tire_spec_verified: tireSpec !== null,
       physical_quantity: row.quantity as number,
+      available_to_reserve: availableToReserve(row, tireSpec !== null),
+      available_to_reserve_meaning: "reservable_now" as const,
       updated_at: row.updatedAt,
       quantity_meaning: "physical_on_hand" as const,
       retail_unit_price: retailUnitPrice(row.sellingPrice),

@@ -41,11 +41,16 @@ BEGIN
      OR to_regprocedure('public.can_business_write(uuid)') IS NULL THEN
     RAISE EXCEPTION 'supplier return reservation requires the current business access checks';
   END IF;
+  IF to_regclass('public.supplier_return_reservations') IS NOT NULL THEN
+    RAISE EXCEPTION 'supplier return reservation objects already exist';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'quantity_reserved'
-  ) OR to_regclass('public.supplier_return_reservations') IS NOT NULL THEN
-    RAISE EXCEPTION 'supplier return reservation objects already exist';
+  ) AND NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'products_quantity_reserved_within_available'
+  ) THEN
+    RAISE EXCEPTION 'quantity_reserved exists without the reserved-stock constraint';
   END IF;
   IF has_table_privilege('authenticated', 'public.products', 'UPDATE')
      OR has_table_privilege('anon', 'public.products', 'UPDATE') THEN
@@ -54,12 +59,24 @@ BEGIN
 END;
 $preconditions$;
 
-ALTER TABLE public.products
-  ADD COLUMN quantity_reserved integer NOT NULL DEFAULT 0;
-
-ALTER TABLE public.products
-  ADD CONSTRAINT products_quantity_reserved_within_available
-  CHECK (quantity_reserved >= 0 AND quantity_reserved <= GREATEST(quantity, 0));
+DO $reserved$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'quantity_reserved'
+  ) THEN
+    ALTER TABLE public.products
+      ADD COLUMN quantity_reserved integer NOT NULL DEFAULT 0;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'products_quantity_reserved_within_available'
+  ) THEN
+    ALTER TABLE public.products
+      ADD CONSTRAINT products_quantity_reserved_within_available
+      CHECK (quantity_reserved >= 0 AND quantity_reserved <= GREATEST(quantity, 0));
+  END IF;
+END;
+$reserved$;
 
 REVOKE UPDATE (quantity_reserved) ON public.products FROM PUBLIC, anon, authenticated;
 

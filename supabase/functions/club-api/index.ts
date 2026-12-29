@@ -1,4 +1,5 @@
-// Mlaiko club read API. GET only. Business id comes from the club API key.
+// Mlaiko club API. Business id comes from the club API key.
+// GET reads physical and available stock. POST allocates or releases a hold.
 // Does not alter the RetailIQ contract. In-stock exposes products.price only:
 // the VAT-inclusive catalog selling price, in ILS, to the agora.
 // No purchase cost, supplier price, margin, evidence image, employee identity, or notes.
@@ -12,7 +13,7 @@ import type { ClubSpecSource, IncomingSourceRow, StockSourceRow } from "./catalo
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-mlaiko-api-key",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -34,12 +35,21 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders });
   const url = new URL(req.url);
   const path = url.pathname.replace(/^.*\/club-api/, "") || "/";
+  let body: unknown = null;
+  if (req.method === "POST") {
+    try {
+      body = await req.json();
+    } catch {
+      body = null;
+    }
+  }
   const result = await handleClubRequest({
     method: req.method,
     path,
     apiKey: req.headers.get("x-mlaiko-api-key"),
     searchParams: url.searchParams,
     now: new Date(),
+    body,
     deps: {
       findKey: async (apiKey): Promise<ClubKey | null> => {
         const { data, error } = await admin
@@ -71,7 +81,7 @@ Deno.serve(async (req) => {
           api_key_id: apiKeyId,
           business_id: businessId,
           endpoint,
-          method: "GET",
+          method: req.method,
           status_code: status,
         });
         await admin.from("api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", apiKeyId);
@@ -79,7 +89,7 @@ Deno.serve(async (req) => {
       loadStock: async (businessId): Promise<StockSourceRow[]> => {
         const { data, error } = await admin
           .from("products")
-          .select("id, name, image, quantity, price, updated_at, brand_id, brands:brand_id(id,name), archived_at")
+          .select("id, name, image, quantity, quantity_reserved, price, updated_at, brand_id, brands:brand_id(id,name), archived_at")
           .eq("business_id", businessId);
         if (error) throw new ClubSourceError("stock_unavailable");
         const specs = await admin
@@ -129,6 +139,7 @@ Deno.serve(async (req) => {
             brandName: brand?.name ?? null,
             image: row.image,
             quantity: row.quantity,
+            quantityReserved: row.quantity_reserved,
             sellingPrice: row.price,
             spec: specByProduct.get(row.id) ?? null,
             updatedAt: row.updated_at,
@@ -197,6 +208,29 @@ Deno.serve(async (req) => {
           };
         });
         return [...purchaseRows, ...importRows];
+      },
+      allocate: async (businessId, request) => {
+        const { data, error } = await admin.rpc("club_allocate_inventory", {
+          p_business_id: businessId,
+          p_idempotency_key: request.idempotencyKey,
+          p_product_id: request.productId,
+          p_quantity: request.quantity,
+          p_pool: request.pool,
+          p_club_request_id: request.clubRequestId,
+          p_spec: request.spec,
+          p_agreed_package_total_ils: request.agreedPackageTotal,
+        });
+        if (error || !data || typeof data !== "object") return { status: "unknown" };
+        return data as { status: "allocated" | "rejected" | "unknown"; reason?: string; allocation_id?: string; quantity?: number; agreed_package_total_ils?: number; replayed?: boolean };
+      },
+      release: async (businessId, allocationId, idempotencyKey) => {
+        const { data, error } = await admin.rpc("club_release_inventory", {
+          p_business_id: businessId,
+          p_allocation_id: allocationId,
+          p_idempotency_key: idempotencyKey,
+        });
+        if (error || !data || typeof data !== "object") return { status: "unknown" };
+        return data as { status: "released" | "rejected" | "unknown"; reason?: string; allocation_id?: string; quantity?: number; replayed?: boolean };
       },
     },
   });

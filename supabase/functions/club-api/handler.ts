@@ -27,6 +27,27 @@ export interface ClubDeps {
   logUse: (apiKeyId: string, businessId: string, endpoint: string, status: number) => Promise<void>;
   loadStock: (businessId: string) => Promise<StockSourceRow[]>;
   loadIncoming: (businessId: string) => Promise<IncomingSourceRow[]>;
+  allocate: (businessId: string, request: ClubAllocateRequest) => Promise<ClubWriteResult>;
+  release: (businessId: string, allocationId: string, idempotencyKey: string) => Promise<ClubWriteResult>;
+}
+
+export interface ClubAllocateRequest {
+  idempotencyKey: string;
+  productId: string;
+  quantity: number;
+  pool: string;
+  clubRequestId: string;
+  spec: Record<string, unknown>;
+  agreedPackageTotal: number;
+}
+
+export interface ClubWriteResult {
+  status: "allocated" | "released" | "rejected" | "unknown";
+  reason?: string;
+  allocation_id?: string;
+  quantity?: number;
+  agreed_package_total_ils?: number;
+  replayed?: boolean;
 }
 
 export class ClubSourceError extends Error {
@@ -47,6 +68,44 @@ const failure = (code: string, status: number) => ({
   body: { error: code, code, refresh },
 });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function allocateRequest(body: unknown): ClubAllocateRequest | null {
+  if (!body || typeof body !== "object") return null;
+  const value = body as Record<string, unknown>;
+  const spec = value.tire_spec;
+  if (typeof value.idempotency_key !== "string" || !UUID.test(value.idempotency_key)) return null;
+  if (typeof value.product_id !== "string" || !UUID.test(value.product_id)) return null;
+  if (typeof value.club_reservation_request_id !== "string" || !UUID.test(value.club_reservation_request_id)) return null;
+  if (value.quantity !== 1 && value.quantity !== 2 && value.quantity !== 4) return null;
+  if (value.pool !== "physical") return null;
+  if (!spec || typeof spec !== "object") return null;
+  const agreed = agreedPackageTotal(value.agreed_package_total_ils ?? value.agreed_package_total);
+  if (agreed === null) return null;
+  return {
+    idempotencyKey: value.idempotency_key,
+    productId: value.product_id,
+    quantity: value.quantity,
+    pool: "physical",
+    clubRequestId: value.club_reservation_request_id,
+    spec: spec as Record<string, unknown>,
+    agreedPackageTotal: agreed,
+  };
+}
+
+function agreedPackageTotal(raw: unknown): number | null {
+  const amount = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : NaN;
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const agorot = Math.round(amount * 100);
+  if (Math.abs(amount * 100 - agorot) > 1e-6) return null;
+  return agorot / 100;
+}
+
+function releasePath(path: string): string | null {
+  const match = /^\/allocations\/([0-9a-f-]{36})\/release$/i.exec(path);
+  return match && UUID.test(match[1]) ? match[1] : null;
+}
+
 export async function handleClubRequest(input: {
   method: string;
   path: string;
@@ -54,9 +113,10 @@ export async function handleClubRequest(input: {
   searchParams: URLSearchParams;
   now: Date;
   deps: ClubDeps;
+  body?: unknown;
 }): Promise<{ status: number; body: unknown }> {
   if (input.method === "OPTIONS") return { status: 204, body: null };
-  if (input.method !== "GET") return failure("method_not_allowed", 405);
+  if (input.method !== "GET" && input.method !== "POST") return failure("method_not_allowed", 405);
   if (!input.apiKey) return failure("unauthorized", 401);
 
   const key = await input.deps.findKey(input.apiKey);
@@ -78,16 +138,53 @@ export async function handleClubRequest(input: {
   const generatedAt = input.now.toISOString();
 
   try {
+    if (input.method === "POST") {
+      if (input.path === "/allocations") {
+        const request = allocateRequest(input.body);
+        if (!request) {
+          await input.deps.logUse(key.id, businessId, input.path, 400);
+          return failure("invalid_request", 400);
+        }
+        let result;
+        try {
+          result = await input.deps.allocate(businessId, request);
+        } catch {
+          result = { status: "unknown" as const };
+        }
+        const status = result.status === "allocated" ? 200 : result.status === "unknown" ? 503 : 409;
+        await input.deps.logUse(key.id, businessId, input.path, status);
+        return { status, body: result };
+      }
+      const allocationId = releasePath(input.path);
+      if (allocationId) {
+        const body = input.body && typeof input.body === "object" ? input.body as Record<string, unknown> : {};
+        if (typeof body.idempotency_key !== "string" || !UUID.test(body.idempotency_key)) {
+          await input.deps.logUse(key.id, businessId, input.path, 400);
+          return failure("invalid_request", 400);
+        }
+        let result;
+        try {
+          result = await input.deps.release(businessId, allocationId, body.idempotency_key);
+        } catch {
+          result = { status: "unknown" as const };
+        }
+        const status = result.status === "released" ? 200 : result.status === "unknown" ? 503 : 409;
+        await input.deps.logUse(key.id, businessId, input.path, status);
+        return { status, body: result };
+      }
+      await input.deps.logUse(key.id, businessId, input.path, 405);
+      return failure("method_not_allowed", 405);
+    }
     if (input.path === "/" || input.path === "") {
       await input.deps.logUse(key.id, businessId, input.path, 200);
       return {
         status: 200,
         body: {
-          name: "Mlaiko club read API",
-          read_only: true,
+          name: "Mlaiko club API",
+          read_only: false,
           generated_at: generatedAt,
           collections: ["in_stock", "incoming"],
-          endpoints: ["GET /in-stock", "GET /incoming"],
+          endpoints: ["GET /in-stock", "GET /incoming", "POST /allocations", "POST /allocations/{allocation_id}/release"],
           refresh,
         },
       };
@@ -107,6 +204,7 @@ export async function handleClubRequest(input: {
           generated_at: generatedAt,
           quantity_meaning: "physical_on_hand",
           reservation_meaning: "not_available_to_reserve",
+          available_to_reserve_meaning: "reservable_now",
           retail_price_currency: RETAIL_PRICE_CONTRACT.currency,
           retail_price_vat: RETAIL_PRICE_CONTRACT.vat,
           retail_price_representation: RETAIL_PRICE_CONTRACT.representation,

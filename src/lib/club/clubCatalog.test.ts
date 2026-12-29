@@ -17,6 +17,7 @@ const stock = (patch: Partial<StockSourceRow>): StockSourceRow => ({
   brandName: "Michelin",
   image: "https://cdn.example/tire.png",
   quantity: 4,
+  quantityReserved: 0,
   sellingPrice: 199.9,
   spec: null,
   updatedAt: "2026-11-20T08:00:00.000Z",
@@ -93,6 +94,8 @@ const ask = (
       businesses.push(`incoming:${businessId}`);
       return source.incoming ?? [];
     },
+    allocate: async () => ({ status: "unknown" }),
+    release: async () => ({ status: "unknown" }),
     ...depPatch,
   };
   return handleClubRequest({
