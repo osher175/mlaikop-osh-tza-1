@@ -232,6 +232,32 @@ Deno.serve(async (req) => {
         if (error || !data || typeof data !== "object") return { status: "unknown" };
         return data as { status: "released" | "rejected" | "unknown"; reason?: string; allocation_id?: string; quantity?: number; replayed?: boolean };
       },
+      markReady: async (businessId, allocationId, request) => {
+        const { data, error } = await admin.rpc("club_mark_allocation_ready", {
+          p_business_id: businessId,
+          p_allocation_id: allocationId,
+          p_idempotency_key: request.idempotencyKey,
+          p_club_reservation_id: request.clubReservationId,
+          p_agreed_package_total_agorot: request.agreedPackageTotalAgorot,
+          p_deposit_received_agorot: request.depositReceivedAgorot,
+          p_remaining_balance_agorot: request.remainingBalanceAgorot,
+          p_appointment_id: request.appointmentId,
+          p_appointment_starts_at: request.appointmentStartsAt,
+          p_customer_display_name: request.customerDisplayName,
+          p_vehicle_display: request.vehicleDisplay,
+          p_product_display_name: request.productDisplayName,
+        });
+        if (error || !data || typeof data !== "object") return { status: "unknown" };
+        return data as { status: "ready" | "rejected" | "unknown"; reason?: string; allocation_id?: string; club_reservation_id?: string; replayed?: boolean };
+      },
+      readAllocation: async (businessId, allocationId) => {
+        const { data, error } = await admin.rpc("club_allocation_fulfillment_status", {
+          p_business_id: businessId,
+          p_allocation_id: allocationId,
+        });
+        if (error || !data || typeof data !== "object") return { status: "unknown" };
+        return data as { status: string; reason?: string; allocation_id?: string };
+      },
     },
   });
   if (result.status === 204) return new Response(null, { status: 204, headers: corsHeaders });

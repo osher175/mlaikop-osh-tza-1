@@ -96,6 +96,8 @@ const ask = (
     },
     allocate: async () => ({ status: "unknown" }),
     release: async () => ({ status: "unknown" }),
+    markReady: async () => ({ status: "unknown" }),
+    readAllocation: async () => ({ status: "unknown" }),
     ...depPatch,
   };
   return handleClubRequest({

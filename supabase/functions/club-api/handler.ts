@@ -29,6 +29,43 @@ export interface ClubDeps {
   loadIncoming: (businessId: string) => Promise<IncomingSourceRow[]>;
   allocate: (businessId: string, request: ClubAllocateRequest) => Promise<ClubWriteResult>;
   release: (businessId: string, allocationId: string, idempotencyKey: string) => Promise<ClubWriteResult>;
+  markReady: (businessId: string, allocationId: string, request: ClubReadyRequest) => Promise<ClubReadyResult>;
+  readAllocation: (businessId: string, allocationId: string) => Promise<ClubAllocationStatus>;
+}
+
+export interface ClubReadyRequest {
+  idempotencyKey: string;
+  clubReservationId: string;
+  agreedPackageTotalAgorot: number;
+  depositReceivedAgorot: number;
+  remainingBalanceAgorot: number;
+  appointmentId: string;
+  appointmentStartsAt: string;
+  customerDisplayName: string;
+  vehicleDisplay: string;
+  productDisplayName: string;
+}
+
+export interface ClubReadyResult {
+  status: "ready" | "rejected" | "unknown";
+  reason?: string;
+  allocation_id?: string;
+  club_reservation_id?: string;
+  replayed?: boolean;
+}
+
+export interface ClubAllocationStatus {
+  status: string;
+  allocation_id?: string;
+  club_reservation_id?: string;
+  fulfillment_ready?: boolean;
+  quantity?: number;
+  agreed_package_total_agorot?: number;
+  deposit_received_agorot?: number | null;
+  remaining_balance_agorot?: number | null;
+  sale_transaction_id?: string | null;
+  settlement?: Record<string, unknown> | null;
+  reason?: string;
 }
 
 export interface ClubAllocateRequest {
@@ -106,6 +143,57 @@ function releasePath(path: string): string | null {
   return match && UUID.test(match[1]) ? match[1] : null;
 }
 
+function readyPath(path: string): string | null {
+  const match = /^\/allocations\/([0-9a-f-]{36})\/ready$/i.exec(path);
+  return match && UUID.test(match[1]) ? match[1] : null;
+}
+
+function allocationPath(path: string): string | null {
+  const match = /^\/allocations\/([0-9a-f-]{36})$/i.exec(path);
+  return match && UUID.test(match[1]) ? match[1] : null;
+}
+
+function integerAgorot(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) return null;
+  return raw;
+}
+
+function displayText(raw: unknown, max: number): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value || value.length > max) return null;
+  return value;
+}
+
+function readyRequest(body: unknown): ClubReadyRequest | null {
+  if (!body || typeof body !== "object") return null;
+  const value = body as Record<string, unknown>;
+  const agreed = integerAgorot(value.agreed_package_total_agorot);
+  const deposit = integerAgorot(value.deposit_received_agorot);
+  const remaining = integerAgorot(value.remaining_balance_agorot);
+  const customer = displayText(value.customer_display_name, 80);
+  const vehicle = displayText(value.vehicle_display, 80);
+  const product = displayText(value.product_display_name, 120);
+  if (typeof value.idempotency_key !== "string" || !UUID.test(value.idempotency_key)) return null;
+  if (typeof value.club_reservation_id !== "string" || !UUID.test(value.club_reservation_id)) return null;
+  if (typeof value.appointment_id !== "string" || !UUID.test(value.appointment_id)) return null;
+  if (typeof value.appointment_starts_at !== "string" || Number.isNaN(Date.parse(value.appointment_starts_at))) return null;
+  if (agreed === null || deposit === null || remaining === null || deposit + remaining !== agreed) return null;
+  if (!customer || !vehicle || !product) return null;
+  return {
+    idempotencyKey: value.idempotency_key,
+    clubReservationId: value.club_reservation_id,
+    agreedPackageTotalAgorot: agreed,
+    depositReceivedAgorot: deposit,
+    remainingBalanceAgorot: remaining,
+    appointmentId: value.appointment_id,
+    appointmentStartsAt: value.appointment_starts_at,
+    customerDisplayName: customer,
+    vehicleDisplay: vehicle,
+    productDisplayName: product,
+  };
+}
+
 export async function handleClubRequest(input: {
   method: string;
   path: string;
@@ -172,6 +260,23 @@ export async function handleClubRequest(input: {
         await input.deps.logUse(key.id, businessId, input.path, status);
         return { status, body: result };
       }
+      const readyId = readyPath(input.path);
+      if (readyId) {
+        const request = readyRequest(input.body);
+        if (!request) {
+          await input.deps.logUse(key.id, businessId, input.path, 400);
+          return failure("invalid_request", 400);
+        }
+        let result;
+        try {
+          result = await input.deps.markReady(businessId, readyId, request);
+        } catch {
+          result = { status: "unknown" as const };
+        }
+        const status = result.status === "ready" ? 200 : result.status === "unknown" ? 503 : 409;
+        await input.deps.logUse(key.id, businessId, input.path, status);
+        return { status, body: result };
+      }
       await input.deps.logUse(key.id, businessId, input.path, 405);
       return failure("method_not_allowed", 405);
     }
@@ -184,10 +289,26 @@ export async function handleClubRequest(input: {
           read_only: false,
           generated_at: generatedAt,
           collections: ["in_stock", "incoming"],
-          endpoints: ["GET /in-stock", "GET /incoming", "POST /allocations", "POST /allocations/{allocation_id}/release"],
+          endpoints: ["GET /in-stock", "GET /incoming", "GET /allocations/{allocation_id}", "POST /allocations", "POST /allocations/{allocation_id}/release", "POST /allocations/{allocation_id}/ready"],
           refresh,
         },
       };
+    }
+    const allocationId = allocationPath(input.path);
+    if (allocationId) {
+      let result;
+      try {
+        result = await input.deps.readAllocation(businessId, allocationId);
+      } catch {
+        await input.deps.logUse(key.id, businessId, input.path, 503);
+        return failure("internal_error", 503);
+      }
+      if (result.status === "rejected" && result.reason === "allocation_not_found") {
+        await input.deps.logUse(key.id, businessId, input.path, 404);
+        return failure("not_found", 404);
+      }
+      await input.deps.logUse(key.id, businessId, input.path, 200);
+      return { status: 200, body: result };
     }
     if (input.path === "/in-stock") {
       const rows = await input.deps.loadStock(businessId);

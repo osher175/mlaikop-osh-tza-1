@@ -54,6 +54,18 @@ export function hebrewSaleError(error: unknown): string {
   if (text.includes('catalog price required')) {
     return 'חסר מחיר מכירה בקטלוג.';
   }
+  if (text.includes('allocation is not ready to fulfill')) {
+    return 'השריון עדיין לא אושר למימוש. העסקה לא נשמרה.';
+  }
+  if (text.includes('remaining balance confirmation required')) {
+    return 'יש לאשר את גביית היתרה כפי שהתקבלה בפועל.';
+  }
+  if (text.includes('club allocation sale cannot be reversed')) {
+    return 'אי אפשר לבטל מכירת שריון מועדון במסלול הביטול הרגיל. המלאי והתשלום לא שונו.';
+  }
+  if (text.includes('allocation cannot be fulfilled')) {
+    return 'השריון אינו זמין למימוש. העסקה לא נשמרה.';
+  }
   if (text.includes('known cost is required')) {
     return 'לא ניתן להשלים את המכירה. נדרשת כניסת מנהל.';
   }

@@ -80,6 +80,28 @@ const deps = (patch: Partial<ClubDeps> = {}): ClubDeps => ({
     calls.push(`release:${businessId}:${allocationId}`);
     return { status: "released", allocation_id: allocationId, quantity: 2 };
   },
+  markReady: async (businessId, allocationId, request) => {
+    calls.push(`ready:${businessId}:${allocationId}:${request.remainingBalanceAgorot}`);
+    return { status: "ready", allocation_id: allocationId, club_reservation_id: request.clubReservationId };
+  },
+  readAllocation: async (_businessId, allocationId) => ({
+    status: "fulfilled",
+    allocation_id: allocationId,
+    club_reservation_id: "20000000-0000-4000-8000-000000000001",
+    fulfillment_ready: true,
+    agreed_package_total_agorot: 140400,
+    deposit_received_agorot: 20000,
+    remaining_balance_agorot: 120400,
+    sale_transaction_id: "80000000-0000-4000-8000-000000000001",
+    settlement: {
+      settlement_id: "90000000-0000-4000-8000-000000000001",
+      sale_transaction_id: "80000000-0000-4000-8000-000000000001",
+      agreed_package_total_agorot: 140400,
+      deposit_received_agorot: 20000,
+      remaining_balance_agorot: 120400,
+      balance_received_agorot: 120400,
+    },
+  }),
   ...patch,
 });
 
@@ -176,6 +198,63 @@ const released = await handleClubRequest({
 assert.equal(released.status, 200);
 assert.equal((released.body as { status: string }).status, "released");
 assert.equal(calls.at(-1), "release:business-a:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+
+const ready = await handleClubRequest({
+  method: "POST",
+  path: "/allocations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/ready",
+  apiKey: "mlk_test",
+  searchParams: new URLSearchParams(),
+  now,
+  body: {
+    idempotency_key: "60000000-0000-4000-8000-000000000001",
+    club_reservation_id: "20000000-0000-4000-8000-000000000001",
+    agreed_package_total_agorot: 140400,
+    deposit_received_agorot: 20000,
+    remaining_balance_agorot: 120400,
+    appointment_id: "70000000-0000-4000-8000-000000000001",
+    appointment_starts_at: "2026-12-31T10:00:00.000Z",
+    customer_display_name: "Dana Club",
+    vehicle_display: "Toyota Corolla",
+    product_display_name: "Club package",
+  },
+  deps: deps(),
+});
+assert.equal(ready.status, 200);
+assert.equal((ready.body as { status: string }).status, "ready");
+
+const badReady = await handleClubRequest({
+  method: "POST",
+  path: "/allocations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/ready",
+  apiKey: "mlk_test",
+  searchParams: new URLSearchParams(),
+  now,
+  body: {
+    idempotency_key: "60000000-0000-4000-8000-000000000001",
+    club_reservation_id: "20000000-0000-4000-8000-000000000001",
+    agreed_package_total_agorot: 140400,
+    deposit_received_agorot: 20000,
+    remaining_balance_agorot: 100000,
+    appointment_id: "70000000-0000-4000-8000-000000000001",
+    appointment_starts_at: "2026-12-31T10:00:00.000Z",
+    customer_display_name: "Dana Club",
+    vehicle_display: "Toyota Corolla",
+    product_display_name: "Club package",
+  },
+  deps: deps(),
+});
+assert.equal(badReady.status, 400);
+
+const allocationStatus = await handleClubRequest({
+  method: "GET",
+  path: "/allocations/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  apiKey: "mlk_test",
+  searchParams: new URLSearchParams(),
+  now,
+  deps: deps(),
+});
+assert.equal(allocationStatus.status, 200);
+assert.equal((allocationStatus.body as { settlement: { balance_received_agorot: number } }).settlement.balance_received_agorot, 120400);
+assert.equal("cost" in (allocationStatus.body as object), false);
 
 const scoped = await handleClubRequest({
   method: "POST",

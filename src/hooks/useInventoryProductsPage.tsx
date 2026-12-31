@@ -11,6 +11,7 @@ export type InventoryProduct = Database['public']['Tables']['products']['Row'] &
   product_categories?: { name: string } | null;
   suppliers?: { name: string } | null;
   product_thresholds?: { low_stock_threshold: number } | null;
+  quantity_reserved?: number | null;
 };
 
 export type StockFilter = 'all' | 'inStock' | 'lowStock' | 'outOfStock';

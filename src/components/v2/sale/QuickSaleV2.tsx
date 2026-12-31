@@ -24,6 +24,8 @@ import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescript
 import { Button } from '@/components/ui/button';
 import { sizeFromName } from '@/components/v2/inventory/InventoryV2';
 import { SearchInput, v2Button } from '@/components/v2/Controls';
+import { ClubReservationSale } from '@/components/v2/sale/ClubReservationSale';
+import { availableForOrdinarySale } from '@/lib/v2/clubFulfillment';
 import { SEARCH_DEBOUNCE_MS, isAbortError, salesSearchView } from '@/lib/v2/inventorySearch';
 import { Bidi, CurrencyValue } from '@/components/v2/Display';
 
@@ -37,7 +39,7 @@ const addProduct = (businessId: string, product: InventoryProduct, quantity: num
     name: product.name,
     barcode: product.barcode,
     quantity,
-    available: product.quantity,
+    available: availableForOrdinarySale(product.quantity, product.quantity_reserved),
     unitPriceGross: product.price,
     listUnitGross: product.price,
     unitCost: elevated ? product.cost : null,
@@ -157,6 +159,12 @@ export const QuickSaleV2: React.FC = () => {
             </div>
           </section>
 
+          <ClubReservationSale
+            businessId={businessId}
+            salespersonEmployeeId={draft.salespersonEmployeeId}
+            onCompleted={(message) => { setSaveError(message); setSavedId(null); }}
+          />
+
           <section className="rounded-[18px] border border-v2-border bg-v2-surface shadow-[var(--v2-shadow)] p-4 space-y-2 text-sm">
             <h2 className="font-extrabold text-base">סיכום העסקה</h2>
             <SummaryRow label="כמות צמיגים" value={String(quote.units)} strong />
@@ -209,14 +217,14 @@ export const QuickSaleV2: React.FC = () => {
             {searchView === 'results' && (
               <ul className="divide-y divide-v2-border">
                 {results.products.map((product) => {
-                  const room = product.quantity - quantityOnDraft(draft, product.id);
+                  const room = availableForOrdinarySale(product.quantity, product.quantity_reserved) - quantityOnDraft(draft, product.id);
                   return (
                     <li key={product.id} className="flex items-center justify-between gap-2 py-2">
                       <span className="flex items-center gap-2 min-w-0">
                         {product.image ? <img src={product.image} alt="" className="h-10 w-10 rounded-lg object-contain bg-v2-table-head" /> : <span className="h-10 w-10 rounded-lg bg-v2-table-head inline-flex items-center justify-center"><Package className="h-4 w-4 text-v2-muted" aria-hidden /></span>}
                         <span className="min-w-0">
                           <span className="block font-semibold truncate">{product.name}</span>
-                          <span className={`text-xs ${room < 1 ? 'text-v2-red font-semibold' : 'text-v2-muted'}`}>{room < 1 ? 'אין מלאי זמין' : `זמין ${room}`} · <CurrencyValue value={product.price} /></span>
+                          <span className={`text-xs ${room < 1 ? 'text-v2-red font-semibold' : 'text-v2-muted'}`}>{room < 1 ? 'אין מלאי זמין' : `זמין ${room} · פיזי ${product.quantity}`} · <CurrencyValue value={product.price} /></span>
                         </span>
                       </span>
                       <button type="button" className={v2Button.secondary} disabled={room < 1} onClick={() => { addProduct(businessId, product, pendingQty, axleOf, elevated); setSearch(''); }}>הוספה</button>
